@@ -5,6 +5,7 @@
   const cfg = global.TRACKER_CONFIG;
   const S = global.TrackerStats;
   const store = global.GitHubStore;
+  const WAKE_PREF_KEY = "tt_wake_lock_pref_v1";
 
   const state = {
     selectedWeek: S.getWeekId(new Date()),
@@ -30,6 +31,11 @@
     lastSummaryRefreshMs: Date.now(),
     lastDayStr: S.formatLocalDate(new Date()),
     audioCtx: null,
+    wakeLockSupported: Boolean(
+      global.navigator && global.navigator.wakeLock && typeof global.navigator.wakeLock.request === "function"
+    ),
+    wakeLockDesired: localStorage.getItem(WAKE_PREF_KEY) === "1",
+    wakeLockSentinel: null,
   };
 
   function $(id) {
@@ -69,6 +75,75 @@
       });
     } catch (_err) {
       // Non-fatal
+    }
+  }
+
+  function updateWakeLockButton() {
+    const btn = $("btnWakeLock");
+    if (!btn) return;
+    if (!state.wakeLockSupported) {
+      btn.disabled = true;
+      btn.className = "btn soft btn-sm";
+      btn.textContent = "🌙 미지원";
+      btn.title = "이 브라우저는 화면 켜둠 유지(Wake Lock API)를 지원하지 않습니다";
+      return;
+    }
+    if (state.wakeLockSentinel) {
+      btn.className = "btn btn-sm wake-on";
+      btn.textContent = "☀️ 화면 켜둠 ON";
+      btn.title = "화면 자동 꺼짐이 해제된 상태입니다 (클릭하여 끄기)";
+    } else if (state.wakeLockDesired) {
+      btn.className = "btn soft btn-sm";
+      btn.textContent = "☀️ 화면 켜둠 대기";
+      btn.title = "화면을 한 번 터치하면 화면 켜둠이 다시 활성화됩니다";
+    } else {
+      btn.className = "btn soft btn-sm";
+      btn.textContent = "🌙 화면 켜둠";
+      btn.title = "웹앱 실행 중 화면이 자동으로 꺼지지 않게 유지합니다";
+    }
+  }
+
+  async function requestWakeLock() {
+    if (!state.wakeLockSupported || state.wakeLockSentinel) {
+      updateWakeLockButton();
+      return;
+    }
+    try {
+      const sentinel = await global.navigator.wakeLock.request("screen");
+      state.wakeLockSentinel = sentinel;
+      sentinel.addEventListener("release", () => {
+        if (state.wakeLockSentinel === sentinel) {
+          state.wakeLockSentinel = null;
+        }
+        updateWakeLockButton();
+      });
+    } catch (_err) {
+      state.wakeLockSentinel = null;
+    }
+    updateWakeLockButton();
+  }
+
+  async function releaseWakeLock() {
+    if (state.wakeLockSentinel) {
+      const s = state.wakeLockSentinel;
+      state.wakeLockSentinel = null;
+      try {
+        await s.release();
+      } catch (_err) {
+        // Ignore release error
+      }
+    }
+    updateWakeLockButton();
+  }
+
+  async function toggleWakeLock() {
+    if (!state.wakeLockSupported) return;
+    state.wakeLockDesired = !state.wakeLockDesired;
+    localStorage.setItem(WAKE_PREF_KEY, state.wakeLockDesired ? "1" : "0");
+    if (state.wakeLockDesired) {
+      await requestWakeLock();
+    } else {
+      await releaseWakeLock();
     }
   }
 
@@ -776,6 +851,22 @@
       renderAll();
     });
 
+    $("btnWakeLock").addEventListener("click", () => {
+      toggleWakeLock();
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && state.wakeLockDesired) {
+        requestWakeLock();
+      }
+    });
+
+    document.addEventListener("pointerdown", () => {
+      if (state.wakeLockDesired && !state.wakeLockSentinel && document.visibilityState === "visible") {
+        requestWakeLock();
+      }
+    });
+
     $("btnRefresh").addEventListener("click", () => {
       refreshWeeksAndLoad(state.selectedWeek, true);
     });
@@ -1040,6 +1131,7 @@
   async function init() {
     buildCategoryButtons();
     bindEvents();
+    updateWakeLockButton();
 
     const savedLive = store.loadLiveStateLocal();
     restoreTimerFromLiveState(savedLive);
@@ -1049,6 +1141,10 @@
       await refreshWeeksAndLoad(S.getWeekId(new Date()), store.isGitHubMode());
     } else {
       showSetupScreen();
+    }
+
+    if (state.wakeLockDesired) {
+      requestWakeLock();
     }
   }
 

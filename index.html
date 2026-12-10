@@ -4,12 +4,13 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Time Tracker" />
   <meta name="theme-color" content="#4f46e5" />
   <title>⏱️ Time Tracker · GitHub Edition</title>
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
-  <link rel="apple-touch-icon" href="icon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
   <link rel="manifest" href="manifest.json" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -88,6 +89,7 @@
         <div class="nav-actions">
           <span class="sync-pill" id="syncPill">✅ 동기화됨</span>
           <select id="weekSelect" aria-label="주차 선택"></select>
+          <button type="button" class="btn soft btn-sm" id="btnWakeLock" title="화면 자동 꺼짐 방지">🌙 화면 켜둠</button>
           <button type="button" class="btn soft btn-sm" id="btnRefresh" title="GitHub에서 새로고침">🔄 새로고침</button>
           <button type="button" class="btn soft btn-sm" id="btnSettings" title="설정 및 내보내기">⚙️</button>
         </div>
