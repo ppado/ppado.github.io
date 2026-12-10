@@ -457,7 +457,7 @@
       `| 🍽️ 식사 시간 | ${formatDuration(wc.meal || 0)} |`,
       `| 🗣️ 토론 시간 | ${formatDuration(wc.distraction || 0)} |`,
       `| ☕ 휴식 시간 | ${formatDuration(wc.break || 0)} |`,
-      `| 🚌 이동 시간 | ${formatDuration(wc.commute || 0)} |`,
+      `| 👥 회의 시간 | ${formatDuration(wc.commute || 0)} |`,
       `| ⏱️ 총 기록 시간 | **${formatDuration(totalSec)}** |`,
       "",
       "## 🗂️ 카테고리별 분포",
