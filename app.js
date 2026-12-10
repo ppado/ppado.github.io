@@ -518,7 +518,7 @@
     const tc = ts.categories;
     $("todaySummaryStrip").textContent =
       `오늘: 🎯 ${S.formatDuration(tc.focus || 0)} · 🍽️ ${S.formatDuration(tc.meal || 0)} · ` +
-      `📱 ${S.formatDuration(tc.distraction || 0)} · ☕ ${S.formatDuration(tc.break || 0)} · 🍅 ${ts.pomodoros}회`;
+      `🗣️ ${S.formatDuration(tc.distraction || 0)} · ☕ ${S.formatDuration(tc.break || 0)} · 🍅 ${ts.pomodoros}회`;
 
     // Memos (tracker panel)
     const memos = [...(state.weekData.memos || [])].reverse();
