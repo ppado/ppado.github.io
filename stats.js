@@ -571,7 +571,7 @@
     const c = 2 * Math.PI * r;
     let segs = "";
     if (total <= 0) {
-      segs = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#e2e8f0" stroke-width="22" />`;
+      segs = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--svg-track)" stroke-width="22" />`;
     } else {
       let offset = 0;
       for (const cat of categories) {
@@ -606,10 +606,10 @@
     let svg = "";
     for (const frac of [0.25, 0.5, 0.75, 1.0]) {
       const y = bot - ch * frac;
-      svg += `<line x1="24" y1="${y.toFixed(1)}" x2="${W - 10}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-dasharray="3 3"/>`;
+      svg += `<line x1="24" y1="${y.toFixed(1)}" x2="${W - 10}" y2="${y.toFixed(1)}" stroke="var(--svg-grid)" stroke-dasharray="3 3"/>`;
       svg += `<text x="20" y="${(y + 3).toFixed(1)}" text-anchor="end" class="axis-label">${escHtml(formatDuration(maxSec * frac))}</text>`;
     }
-    svg += `<line x1="24" y1="${bot}" x2="${W - 10}" y2="${bot}" stroke="#cbd5e1"/>`;
+    svg += `<line x1="24" y1="${bot}" x2="${W - 10}" y2="${bot}" stroke="var(--border-strong)"/>`;
 
     daily.forEach((day, idx) => {
       const x = sx + idx * (bw + gap);

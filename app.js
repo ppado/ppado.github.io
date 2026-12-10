@@ -6,6 +6,11 @@
   const S = global.TrackerStats;
   const store = global.GitHubStore;
   const WAKE_PREF_KEY = "tt_wake_lock_pref_v1";
+  const THEME_PREF_KEY = "tt_theme_pref_v1";
+  const DIAL_CX = 110;
+  const DIAL_CY = 110;
+  const DIAL_R = 86;
+  const DIAL_CIRC = 2 * Math.PI * DIAL_R;
 
   const state = {
     selectedWeek: S.getWeekId(new Date()),
@@ -75,6 +80,99 @@
       });
     } catch (_err) {
       // Non-fatal
+    }
+  }
+
+  function getCurrentTheme() {
+    if (document.documentElement.dataset.theme === "dark") return "dark";
+    if (document.documentElement.dataset.theme === "light") return "light";
+    const saved = localStorage.getItem(THEME_PREF_KEY);
+    if (saved === "dark" || saved === "light") return saved;
+    return global.matchMedia && global.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  }
+
+  function applyTheme(theme) {
+    const isDark = theme === "dark";
+    document.documentElement.dataset.theme = isDark ? "dark" : "light";
+    const meta = $("metaThemeColor");
+    if (meta) meta.setAttribute("content", isDark ? "#0b1120" : "#4f46e5");
+    const btn = $("btnTheme");
+    if (btn) {
+      btn.textContent = isDark ? "☀️ 라이트" : "🌙 다크";
+      btn.title = isDark ? "라이트 모드로 전환" : "다크 모드로 전환";
+    }
+  }
+
+  function toggleTheme() {
+    const next = getCurrentTheme() === "dark" ? "light" : "dark";
+    localStorage.setItem(THEME_PREF_KEY, next);
+    applyTheme(next);
+  }
+
+  function buildPomoDialTicks() {
+    const group = $("pomoDialTicks");
+    if (!group || group.childElementCount > 0) return;
+    const ns = "http://www.w3.org/2000/svg";
+    for (let i = 0; i < 60; i += 1) {
+      const isMajor = i % 5 === 0;
+      const angle = ((i / 60) * 360 - 90) * (Math.PI / 180);
+      const rOuter = 74;
+      const rInner = isMajor ? 65 : 70;
+      const line = document.createElementNS(ns, "line");
+      line.setAttribute("x1", (DIAL_CX + rInner * Math.cos(angle)).toFixed(2));
+      line.setAttribute("y1", (DIAL_CY + rInner * Math.sin(angle)).toFixed(2));
+      line.setAttribute("x2", (DIAL_CX + rOuter * Math.cos(angle)).toFixed(2));
+      line.setAttribute("y2", (DIAL_CY + rOuter * Math.sin(angle)).toFixed(2));
+      line.setAttribute("class", isMajor ? "pomo-dial-tick major" : "pomo-dial-tick");
+      group.appendChild(line);
+    }
+  }
+
+  function describePieSector(cx, cy, r, fraction) {
+    const frac = Math.max(0, Math.min(1, Number(fraction) || 0));
+    if (frac <= 0.0005) return "";
+    if (frac >= 0.9995) {
+      return (
+        `M ${cx} ${cy - r} ` +
+        `A ${r} ${r} 0 1 1 ${cx} ${cy + r} ` +
+        `A ${r} ${r} 0 1 1 ${cx} ${cy - r} Z`
+      );
+    }
+    const endAngle = (-90 + frac * 360) * (Math.PI / 180);
+    const x = cx + r * Math.cos(endAngle);
+    const y = cy + r * Math.sin(endAngle);
+    const largeArc = frac > 0.5 ? 1 : 0;
+    return `M ${cx} ${cy} L ${cx} ${cy - r} A ${r} ${r} 0 ${largeArc} 1 ${x.toFixed(2)} ${y.toFixed(2)} Z`;
+  }
+
+  function updatePomoDial(fraction, accentColor, subText, showPie = true) {
+    const frac = Math.max(0, Math.min(1, Number(fraction) || 0));
+    const arc = $("pomoDialArc");
+    const pie = $("pomoDialPie");
+    const knob = $("pomoDialKnob");
+    const sub = $("timerDialSub");
+    const color = accentColor || "#4f46e5";
+
+    if (arc) {
+      const len = frac * DIAL_CIRC;
+      arc.setAttribute("stroke-dasharray", `${len.toFixed(2)} ${DIAL_CIRC.toFixed(2)}`);
+      arc.style.stroke = color;
+    }
+    if (pie) {
+      pie.setAttribute("d", showPie ? describePieSector(DIAL_CX, DIAL_CY, DIAL_R - 5, frac) : "");
+      pie.style.fill = color;
+      pie.style.fillOpacity = "0.14";
+    }
+    if (knob) {
+      const angle = (-90 + frac * 360) * (Math.PI / 180);
+      knob.setAttribute("cx", (DIAL_CX + DIAL_R * Math.cos(angle)).toFixed(2));
+      knob.setAttribute("cy", (DIAL_CY + DIAL_R * Math.sin(angle)).toFixed(2));
+      knob.style.fill = color;
+    }
+    if (sub) {
+      sub.textContent = subText || "";
     }
   }
 
@@ -209,8 +307,17 @@
     state.timer.note = live.note || "";
     state.timer.startedAtTs = live.started_at_ts || null;
     state.timer.accumulatedSec = Number(live.accumulated_sec || 0);
-    state.timer.targetSec =
-      Number(live.target_sec) || safeIntInput("focusMinInput", cfg.DEFAULT_POMODORO_FOCUS_MIN) * 60;
+    if (state.timer.active) {
+      state.timer.targetSec =
+        Number(live.target_sec) || safeIntInput("focusMinInput", cfg.DEFAULT_POMODORO_FOCUS_MIN) * 60;
+    } else if (state.timer.mode === "pomodoro") {
+      state.timer.targetSec =
+        state.timer.phase === "break"
+          ? safeIntInput("breakMinInput", cfg.DEFAULT_POMODORO_BREAK_MIN) * 60
+          : safeIntInput("focusMinInput", cfg.DEFAULT_POMODORO_FOCUS_MIN) * 60;
+    } else {
+      state.timer.targetSec = 0;
+    }
     state.timer.sessionStartMs = live.session_start_ms || null;
 
     $("noteInput").value = state.timer.note;
@@ -244,9 +351,21 @@
     const ts = state.stats ? state.stats.today_stats : null;
     const isWorkingIdle = Boolean(ts && ts.clock_in && !ts.clock_out);
 
+    const isBreak = t.mode === "pomodoro" && t.phase === "break";
+    const dialColor = isBreak ? "#10b981" : cat.color;
+    const dialWrap = $("pomoDialWrap");
+    if (dialWrap) {
+      dialWrap.classList.toggle("stopwatch-mode", t.mode !== "pomodoro");
+    }
+
     if (t.mode === "pomodoro") {
       const remain = t.active ? Math.max(0, t.targetSec - elapsed) : t.targetSec;
       $("timerClock").textContent = S.formatClock(remain, remain >= 3600);
+      const frac = t.targetSec > 0 ? remain / t.targetSec : 1;
+      const subText = t.active
+        ? `${Math.min(100, Math.max(0, Math.round((1 - frac) * 100)))}% 완료`
+        : `${Math.max(1, Math.round(t.targetSec / 60))}분 ${isBreak ? "휴식" : "집중"}`;
+      updatePomoDial(frac, dialColor, subText, true);
     } else {
       $("timerClock").textContent = S.formatClock(elapsed, true);
     }
@@ -319,18 +438,18 @@
         const idleElapsed = ts.idle_since_ts ? Math.max(0, Date.now() / 1000 - ts.idle_since_ts) : 0;
         clockEl.textContent = S.formatClock(idleElapsed, true);
       } else if (ts.clock_out) {
-        banner.style.borderLeftColor = "#cbd5e1";
+        banner.style.borderLeftColor = "var(--border-strong)";
         emojiEl.textContent = "🏠";
-        emojiEl.style.background = "#f1f5f9";
+        emojiEl.style.background = "var(--surface-2)";
         badgeEl.className = "live-badge";
         badgeEl.textContent = "퇴근 완료";
         catLbl.textContent = `퇴근 시각 ${ts.clock_out}`;
         noteEl.textContent = "오늘 근무를 마쳤습니다";
         clockEl.textContent = "00:00";
       } else {
-        banner.style.borderLeftColor = "#cbd5e1";
+        banner.style.borderLeftColor = "var(--border-strong)";
         emojiEl.textContent = "⏸️";
-        emojiEl.style.background = "#f1f5f9";
+        emojiEl.style.background = "var(--surface-2)";
         badgeEl.className = "live-badge";
         badgeEl.textContent = "대기 중";
         catLbl.textContent = "트래커에서 출근 또는 활동을 시작하세요";
@@ -851,6 +970,10 @@
       renderAll();
     });
 
+    $("btnTheme").addEventListener("click", () => {
+      toggleTheme();
+    });
+
     $("btnWakeLock").addEventListener("click", () => {
       toggleWakeLock();
     });
@@ -1129,6 +1252,8 @@
   }
 
   async function init() {
+    applyTheme(getCurrentTheme());
+    buildPomoDialTicks();
     buildCategoryButtons();
     bindEvents();
     updateWakeLockButton();

@@ -11,7 +11,7 @@
       { id: "commute", label: "이동", emoji: "🚌", color: "#64748b", is_focus: false },
       { id: "other", label: "기타", emoji: "📌", color: "#8b5cf6", is_focus: false },
     ],
-    DEFAULT_POMODORO_FOCUS_MIN: 25,
+    DEFAULT_POMODORO_FOCUS_MIN: 45,
     DEFAULT_POMODORO_BREAK_MIN: 5,
     MIN_SESSION_SECONDS: 1,
 

@@ -7,11 +7,22 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Time Tracker" />
-  <meta name="theme-color" content="#4f46e5" />
+  <meta name="theme-color" content="#4f46e5" id="metaThemeColor" />
   <title>⏱️ Time Tracker · GitHub Edition</title>
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
   <link rel="manifest" href="manifest.json" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("tt_theme_pref_v1");
+        var dark = saved === "dark" || (!saved && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        var meta = document.getElementById("metaThemeColor");
+        if (meta) meta.setAttribute("content", dark ? "#0b1120" : "#4f46e5");
+      } catch (_e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -89,6 +100,7 @@
         <div class="nav-actions">
           <span class="sync-pill" id="syncPill">✅ 동기화됨</span>
           <select id="weekSelect" aria-label="주차 선택"></select>
+          <button type="button" class="btn soft btn-sm" id="btnTheme" title="다크/라이트 모드 전환">🌙 다크</button>
           <button type="button" class="btn soft btn-sm" id="btnWakeLock" title="화면 자동 꺼짐 방지">🌙 화면 켜둠</button>
           <button type="button" class="btn soft btn-sm" id="btnRefresh" title="GitHub에서 새로고침">🔄 새로고침</button>
           <button type="button" class="btn soft btn-sm" id="btnSettings" title="설정 및 내보내기">⚙️</button>
@@ -131,14 +143,27 @@
             </div>
             <div class="pomo-inputs" id="pomoInputs">
               <span>집중</span>
-              <input type="number" id="focusMinInput" min="1" max="180" value="25" />
+              <input type="number" id="focusMinInput" min="1" max="180" value="45" />
               <span>휴식</span>
               <input type="number" id="breakMinInput" min="1" max="60" value="5" />
             </div>
           </div>
 
           <div class="timer-phase" id="timerPhaseLabel">대기 중 · 🎯 집중</div>
-          <div class="timer-clock" id="timerClock">25:00</div>
+          <div class="pomo-dial-wrap" id="pomoDialWrap">
+            <svg viewBox="0 0 220 220" class="pomo-dial-svg" id="pomoDialSvg" aria-hidden="true">
+              <circle class="pomo-dial-face" cx="110" cy="110" r="86" />
+              <path id="pomoDialPie" class="pomo-dial-pie" d="" />
+              <g id="pomoDialTicks"></g>
+              <circle class="pomo-dial-track" cx="110" cy="110" r="86" />
+              <circle id="pomoDialArc" class="pomo-dial-arc" cx="110" cy="110" r="86" transform="rotate(-90 110 110)" />
+              <circle id="pomoDialKnob" class="pomo-dial-knob" cx="110" cy="24" r="6.5" />
+            </svg>
+            <div class="pomo-dial-center">
+              <div class="timer-clock" id="timerClock">45:00</div>
+              <div class="pomo-dial-sub" id="timerDialSub">45분 집중</div>
+            </div>
+          </div>
 
           <div class="cat-grid" id="catGrid"></div>
 
