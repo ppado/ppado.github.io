@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Time Tracker" />
+  <meta name="theme-color" content="#4f46e5" />
+  <title>⏱️ Time Tracker · GitHub Edition</title>
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="apple-touch-icon" href="icon.svg" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Setup / Login Screen -->
+  <section class="setup-screen hidden" id="setupScreen">
+    <div class="setup-card">
+      <div class="setup-head">
+        <img src="icon.svg" alt="Time Tracker" class="setup-icon" />
+        <div>
+          <h1>Time Tracker 연결</h1>
+          <p>비공개 GitHub 저장소에 기록을 안전하게 저장합니다</p>
+        </div>
+      </div>
+
+      <form id="setupForm">
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="cfgOwner">GitHub 아이디</label>
+            <input type="text" id="cfgOwner" placeholder="예: honggildong" autocomplete="username" />
+          </div>
+          <div class="form-group">
+            <label for="cfgRepo">비공개 데이터 Repo</label>
+            <input type="text" id="cfgRepo" placeholder="예: time-track-data" />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="cfgBranch">브랜치</label>
+            <input type="text" id="cfgBranch" value="main" />
+          </div>
+          <div class="form-group">
+            <label for="cfgDataDir">데이터 폴더</label>
+            <input type="text" id="cfgDataDir" value="data" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="cfgToken">Fine-grained GitHub Token (PAT)</label>
+          <input type="password" id="cfgToken" placeholder="github_pat_..." autocomplete="current-password" />
+        </div>
+
+        <div class="error-msg" id="setupError"></div>
+
+        <button type="submit" class="btn primary full" id="btnConnectGitHub">🔒 GitHub 연결 및 시작</button>
+      </form>
+
+      <button type="button" class="btn soft full" id="btnLocalMode" style="margin-top:8px">
+        🧪 GitHub 없이 로컬 미리보기 (이 브라우저에만 저장)
+      </button>
+
+      <details class="setup-hint">
+        <summary>💡 비공개 저장소 토큰(PAT) 발급 방법</summary>
+        <ol>
+          <li>GitHub에서 데이터 전용 <strong>Private Repository</strong>를 하나 만듭니다.</li>
+          <li>GitHub → Settings → Developer settings → <strong>Fine-grained tokens</strong> → Generate new token</li>
+          <li>Repository access에서 방금 만든 <strong>Private Repo 1개만 선택</strong></li>
+          <li>Permissions → Repository permissions → <strong>Contents: Read and write</strong>만 허용 후 발급</li>
+          <li>발급된 토큰을 이 기기에서 1회 입력하면 브라우저에 저장됩니다.</li>
+        </ol>
+      </details>
+    </div>
+  </section>
+
+  <!-- Main Application -->
+  <div id="appShell" class="hidden">
+    <header class="navbar">
+      <div class="navbar-inner">
+        <div class="brand">
+          <img src="icon.svg" alt="" class="brand-icon" />
+          <span class="brand-title">Time Tracker</span>
+          <span class="repo-pill" id="repoPill">🔒 Private</span>
+        </div>
+
+        <div class="nav-actions">
+          <span class="sync-pill" id="syncPill">✅ 동기화됨</span>
+          <select id="weekSelect" aria-label="주차 선택"></select>
+          <button type="button" class="btn soft btn-sm" id="btnRefresh" title="GitHub에서 새로고침">🔄 새로고침</button>
+          <button type="button" class="btn soft btn-sm" id="btnSettings" title="설정 및 내보내기">⚙️</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="mobile-tabs" id="mobileTabs">
+      <button type="button" class="mobile-tab active" data-mobile-tab="tracker">⏱️ 트래커</button>
+      <button type="button" class="mobile-tab" data-mobile-tab="dashboard">📊 대시보드</button>
+    </div>
+
+    <main class="workspace" id="workspace" data-mobile-view="tracker">
+      <!-- Left: Tracker Controls -->
+      <section class="tracker-col">
+        <!-- Attendance Card -->
+        <div class="card">
+          <div class="att-row">
+            <button type="button" class="btn soft btn-sm" id="btnClockIn">🏢 출근</button>
+            <button type="button" class="time-chip" id="btnEditClockIn" title="클릭해서 출근 시각 수정">--:--</button>
+            <button type="button" class="btn soft btn-sm" id="btnClockOut">🏠 퇴근</button>
+            <button type="button" class="time-chip" id="btnEditClockOut" title="클릭해서 퇴근 시각 수정">--:--</button>
+            <span class="desk-readout" id="deskReadout">재실 0m</span>
+          </div>
+          <div class="att-meta-row">
+            <label class="check-label">
+              <input type="checkbox" id="chkRemoteWork" />
+              <span>🏡 재택근무</span>
+            </label>
+            <span class="mode-badge" id="workModeBadge">🏢 출근 근무</span>
+          </div>
+        </div>
+
+        <!-- Timer Card -->
+        <div class="card">
+          <div class="timer-top">
+            <div class="seg-tabs" id="timerModeTabs">
+              <button type="button" class="seg-btn active" data-timer-mode="pomodoro">🍅 뽀모도로</button>
+              <button type="button" class="seg-btn" data-timer-mode="stopwatch">⏱️ 스톱워치</button>
+            </div>
+            <div class="pomo-inputs" id="pomoInputs">
+              <span>집중</span>
+              <input type="number" id="focusMinInput" min="1" max="180" value="25" />
+              <span>휴식</span>
+              <input type="number" id="breakMinInput" min="1" max="60" value="5" />
+            </div>
+          </div>
+
+          <div class="timer-phase" id="timerPhaseLabel">대기 중 · 🎯 집중</div>
+          <div class="timer-clock" id="timerClock">25:00</div>
+
+          <div class="cat-grid" id="catGrid"></div>
+
+          <div class="form-group" style="margin-bottom:0">
+            <label for="noteInput">활동 메모</label>
+            <input type="text" id="noteInput" placeholder="지금 하는 일 (선택)..." />
+          </div>
+
+          <div class="timer-ctrls">
+            <button type="button" class="btn primary" id="btnStartPause">▶ 시작</button>
+            <button type="button" class="btn dark" id="btnStopSave">⏹ 저장 &amp; 종료</button>
+            <button type="button" class="btn soft" id="btnCancelTimer">취소</button>
+          </div>
+        </div>
+
+        <!-- Today Summary Strip -->
+        <div class="card">
+          <div class="today-strip" id="todaySummaryStrip">
+            오늘: 🎯 0m · 🍽️ 0m · 📱 0m · ☕ 0m · 🍅 0회
+          </div>
+        </div>
+
+        <!-- Stray-Thought Memo Capture -->
+        <div class="card">
+          <div class="card-head">
+            <h2>💭 딴생각 메모 수집</h2>
+            <span class="muted" id="memoCount">0 / 0</span>
+          </div>
+          <form class="memo-form" id="memoForm">
+            <input type="text" id="memoInput" placeholder="떠오른 딴생각 바로 메모..." autocomplete="off" />
+            <button type="submit" class="btn primary btn-sm">추가</button>
+          </form>
+          <ul class="memo-list" id="memoList"></ul>
+        </div>
+      </section>
+
+      <!-- Right: Live Dashboard -->
+      <section class="dash-col">
+        <div class="live-banner" id="liveBanner">
+          <div class="live-left">
+            <div class="live-emoji" id="liveEmoji">⏸️</div>
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span class="live-badge" id="liveBadge">대기 중</span>
+                <span class="muted" id="liveCategoryLabel">트래커에서 출근 또는 활동을 시작하세요</span>
+              </div>
+              <div class="live-note" id="liveNote">진행 중인 타이머 없음</div>
+            </div>
+          </div>
+          <div class="live-right">
+            <div class="live-clock" id="liveClock">00:00</div>
+            <div class="live-progress-wrap hidden" id="liveProgressWrap">
+              <div class="live-progress-bar" id="liveProgressBar"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="kpis">
+          <div class="card">
+            <div class="kpi-label" id="kpiAttendanceLabel">🏢 오늘 출퇴근</div>
+            <div class="kpi-val" id="kpiAttendance">--:-- / --:--</div>
+            <div class="kpi-sub" id="kpiDesk">출퇴근 미기록</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">🎯 오늘 집중</div>
+            <div class="kpi-val" id="kpiTodayFocus">0m</div>
+            <div class="kpi-sub" id="kpiWeekFocus">주간 합계 0m</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">🍅 오늘 뽀모도로</div>
+            <div class="kpi-val" id="kpiTodayPomo">0회</div>
+            <div class="kpi-sub" id="kpiWeekPomo">주간 합계 0회</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">🍽️ 오늘 식사</div>
+            <div class="kpi-val" id="kpiTodayMeal">0m</div>
+            <div class="kpi-sub" id="kpiWeekMeal">주간 합계 0m</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">📱 오늘 딴짓</div>
+            <div class="kpi-val" id="kpiTodayDistract">0m</div>
+            <div class="kpi-sub" id="kpiWeekDistract">주간 합계 0m</div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">☕ 오늘 휴식</div>
+            <div class="kpi-val" id="kpiTodayBreak">0m</div>
+            <div class="kpi-sub" id="kpiWeekBreak">주간 합계 0m</div>
+          </div>
+        </div>
+
+        <div class="charts-grid">
+          <div class="card">
+            <div class="card-head">
+              <h2>🗂️ 카테고리 비중</h2>
+              <div class="seg-tabs" id="donutTabs">
+                <button type="button" class="seg-btn active" data-donut-scope="today">오늘</button>
+                <button type="button" class="seg-btn" data-donut-scope="all">전체</button>
+                <button type="button" class="seg-btn" data-donut-scope="office">🏢 출근</button>
+                <button type="button" class="seg-btn" data-donut-scope="remote">🏡 재택</button>
+              </div>
+            </div>
+            <div class="donut-wrap">
+              <div id="donutBox"></div>
+              <div class="legend" id="legendBox"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>📈 일별 활동 추이</h2>
+              <div class="seg-tabs" id="modeFilterTabs">
+                <button type="button" class="seg-btn active" data-mode-filter="all">📊 합산</button>
+                <button type="button" class="seg-btn" data-mode-filter="office">🏢 출근</button>
+                <button type="button" class="seg-btn" data-mode-filter="remote">🏡 재택</button>
+              </div>
+              <span class="muted" id="weekTotalText">주간 합산 0m</span>
+            </div>
+            <div id="barsBox"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>🏢 출근 vs 🏡 재택 비교 (합산 및 구분)</h2>
+            <span class="muted" id="weekMeta"></span>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr><th>구분</th><th>일수</th><th>재실</th><th>🎯 집중 (비중)</th><th>🍽️ 식사</th><th>📱 딴짓</th><th>☕ 휴식</th><th>🍅</th></tr>
+              </thead>
+              <tbody id="modeTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>📅 일별 출퇴근 및 카테고리 요약</h2>
+            <span class="muted">형태 배지 클릭으로 출근/재택 전환</span>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr><th>날짜</th><th>형태</th><th>출근</th><th>퇴근</th><th>재실</th><th>🎯 집중</th><th>🍽️ 식사</th><th>📱 딴짓</th><th>☕ 휴식</th><th>🍅</th></tr>
+              </thead>
+              <tbody id="dailyTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>📋 상세 타임라인</h2>
+            <span class="muted" id="entryCount">0건</span>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr><th>날짜</th><th>시간</th><th>카테고리</th><th>소요</th><th>메모</th><th>🍅</th><th></th></tr>
+              </thead>
+              <tbody id="entryTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Attendance Edit Modal -->
+  <div class="modal-backdrop hidden" id="attModal">
+    <div class="modal-card">
+      <h3 id="attModalTitle">출근 시각 수정</h3>
+      <p class="muted" id="attModalSub">HH:MM 또는 HHMM 입력 (예: 09:30, 0930)</p>
+      <input type="text" id="attModalInput" placeholder="09:30" />
+      <div class="error-msg" id="attModalError"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn primary" id="attModalSave" style="flex:1">저장</button>
+        <button type="button" class="btn danger-soft" id="attModalClear">초기화</button>
+        <button type="button" class="btn soft" id="attModalCancel">취소</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal-card">
+      <h3>⚙️ 연결 및 데이터 설정</h3>
+      <p class="muted" id="settingsSummary"></p>
+
+      <div class="att-meta-row" style="margin-bottom:12px">
+        <label class="check-label">
+          <input type="checkbox" id="chkSyncLiveState" />
+          <span>실시간 타이머 상태 Git 동기화</span>
+        </label>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <button type="button" class="btn soft full" id="btnDownloadMd">📥 이번 주 .md 파일 다운로드</button>
+        <button type="button" class="btn soft full" id="btnDownloadJson">📥 이번 주 .json 파일 다운로드</button>
+        <button type="button" class="btn danger-soft full" id="btnLogout">🔓 연결 해제 (토큰 삭제)</button>
+        <button type="button" class="btn primary full" id="btnCloseSettings">닫기</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="stats.js"></script>
+  <script src="github_store.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

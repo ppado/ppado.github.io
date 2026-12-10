@@ -1,0 +1,1056 @@
+/* Main UI controller for GitHub Pages Time Tracker & Dashboard */
+(function (global) {
+  "use strict";
+
+  const cfg = global.TRACKER_CONFIG;
+  const S = global.TrackerStats;
+  const store = global.GitHubStore;
+
+  const state = {
+    selectedWeek: S.getWeekId(new Date()),
+    weeks: [],
+    weekData: null,
+    stats: null,
+    donutScope: "today",
+    workModeFilter: "all",
+    timer: {
+      active: false,
+      paused: false,
+      mode: "pomodoro",
+      phase: "focus",
+      category: cfg.CATEGORIES[0].id,
+      note: "",
+      startedAtTs: null,
+      accumulatedSec: 0,
+      targetSec: cfg.DEFAULT_POMODORO_FOCUS_MIN * 60,
+      sessionStartMs: null,
+    },
+    statusOverride: null,
+    editingAttField: null,
+    lastSummaryRefreshMs: Date.now(),
+    lastDayStr: S.formatLocalDate(new Date()),
+    audioCtx: null,
+  };
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function unlockAudio() {
+    try {
+      const Ctx = global.AudioContext || global.webkitAudioContext;
+      if (!Ctx) return;
+      if (!state.audioCtx) state.audioCtx = new Ctx();
+      if (state.audioCtx.state === "suspended") {
+        state.audioCtx.resume().catch(() => {});
+      }
+    } catch (_err) {
+      // Ignore audio restrictions
+    }
+  }
+
+  function playChime() {
+    try {
+      const ctx = state.audioCtx;
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      [523.25, 659.25, 783.99].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.001, now + idx * 0.11);
+        gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.11 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.35);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.11);
+        osc.stop(now + idx * 0.11 + 0.38);
+      });
+    } catch (_err) {
+      // Non-fatal
+    }
+  }
+
+  function setSyncStatus(mode, text) {
+    const pill = $("syncPill");
+    pill.className = "sync-pill";
+    if (mode === "syncing") pill.classList.add("syncing");
+    else if (mode === "error") pill.classList.add("error");
+    pill.textContent = text;
+  }
+
+  async function withSync(label, fn) {
+    setSyncStatus("syncing", `☁️ ${label}...`);
+    try {
+      const res = await fn();
+      setSyncStatus("ok", store.isGitHubMode() ? "✅ GitHub 동기화" : "✅ 로컬 저장");
+      return res;
+    } catch (err) {
+      setSyncStatus("error", `⚠️ ${err.message || "오류"}`);
+      throw err;
+    }
+  }
+
+  function currentElapsedSec() {
+    let elapsed = Number(state.timer.accumulatedSec || 0);
+    if (state.timer.active && !state.timer.paused && state.timer.startedAtTs) {
+      elapsed += Math.max(0, Date.now() / 1000 - Number(state.timer.startedAtTs));
+    }
+    return elapsed;
+  }
+
+  function safeIntInput(id, fallback, minVal = 1) {
+    const val = parseInt($(id).value, 10);
+    return Number.isFinite(val) && val >= minVal ? val : fallback;
+  }
+
+  function liveStatePayload() {
+    const t = state.timer;
+    const activeCat = t.mode === "pomodoro" && t.phase === "break" ? "break" : t.category;
+    return {
+      active: t.active,
+      paused: t.paused,
+      category: activeCat,
+      mode: t.mode,
+      phase: t.phase,
+      note: t.note,
+      started_at_ts: t.startedAtTs,
+      accumulated_sec: Number(t.accumulatedSec.toFixed(2)),
+      target_sec: t.targetSec,
+      session_start_ms: t.sessionStartMs,
+    };
+  }
+
+  function restoreTimerFromLiveState(live) {
+    if (!live) return;
+    state.timer.active = Boolean(live.active);
+    state.timer.paused = Boolean(live.paused);
+    state.timer.mode = live.mode === "stopwatch" ? "stopwatch" : "pomodoro";
+    state.timer.phase = live.phase === "break" ? "break" : "focus";
+    if (cfg.CATEGORY_MAP[live.category]) {
+      state.timer.category = live.category;
+    }
+    state.timer.note = live.note || "";
+    state.timer.startedAtTs = live.started_at_ts || null;
+    state.timer.accumulatedSec = Number(live.accumulated_sec || 0);
+    state.timer.targetSec =
+      Number(live.target_sec) || safeIntInput("focusMinInput", cfg.DEFAULT_POMODORO_FOCUS_MIN) * 60;
+    state.timer.sessionStartMs = live.session_start_ms || null;
+
+    $("noteInput").value = state.timer.note;
+    document.querySelectorAll("[data-timer-mode]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-timer-mode") === state.timer.mode);
+    });
+  }
+
+  function buildCategoryButtons() {
+    const grid = $("catGrid");
+    grid.innerHTML = cfg.CATEGORIES.map(
+      (cat) =>
+        `<button type="button" class="cat-btn" data-cat-id="${S.escHtml(cat.id)}">${S.escHtml(cat.emoji)} ${S.escHtml(cat.label)}</button>`
+    ).join("");
+  }
+
+  function refreshCategoryButtons() {
+    document.querySelectorAll("[data-cat-id]").forEach((btn) => {
+      const cid = btn.getAttribute("data-cat-id");
+      const cat = cfg.CATEGORY_MAP[cid];
+      const active = cid === state.timer.category;
+      btn.classList.toggle("active", active);
+      btn.style.background = active && cat ? cat.color : "";
+    });
+  }
+
+  function updateTimerDisplay() {
+    const t = state.timer;
+    const cat = cfg.CATEGORY_MAP[t.category] || cfg.CATEGORIES[0];
+    const elapsed = currentElapsedSec();
+    const ts = state.stats ? state.stats.today_stats : null;
+    const isWorkingIdle = Boolean(ts && ts.clock_in && !ts.clock_out);
+
+    if (t.mode === "pomodoro") {
+      const remain = t.active ? Math.max(0, t.targetSec - elapsed) : t.targetSec;
+      $("timerClock").textContent = S.formatClock(remain, remain >= 3600);
+    } else {
+      $("timerClock").textContent = S.formatClock(elapsed, true);
+    }
+
+    const startBtn = $("btnStartPause");
+    const phaseLbl = $("timerPhaseLabel");
+
+    if (t.active) {
+      if (t.paused) {
+        startBtn.textContent = "▶ 재개";
+        startBtn.className = "btn primary";
+        phaseLbl.textContent = `일시정지 · ${cat.emoji} ${cat.label}`;
+        phaseLbl.style.color = "#b45309";
+      } else {
+        startBtn.textContent = "⏸ 일시정지";
+        startBtn.className = "btn soft";
+        if (t.mode === "pomodoro" && t.phase === "break") {
+          phaseLbl.textContent = "휴식 중 · ☕ 휴식";
+          phaseLbl.style.color = "#10b981";
+        } else if (t.mode === "pomodoro") {
+          phaseLbl.textContent = `🍅 뽀모도로 · ${cat.emoji} ${cat.label}`;
+          phaseLbl.style.color = cat.color;
+        } else {
+          phaseLbl.textContent = `⏱️ 기록 중 · ${cat.emoji} ${cat.label}`;
+          phaseLbl.style.color = cat.color;
+        }
+      }
+    } else {
+      startBtn.textContent = "▶ 시작";
+      startBtn.className = "btn primary";
+      if (state.statusOverride) {
+        phaseLbl.textContent = state.statusOverride;
+        phaseLbl.style.color = "#10b981";
+      } else if (t.mode === "pomodoro" && t.phase === "break") {
+        phaseLbl.textContent = "대기 중 · ☕ 휴식 준비";
+        phaseLbl.style.color = "#10b981";
+      } else if (isWorkingIdle) {
+        phaseLbl.textContent = `자동 ☕ 휴식 중 · 다음: ${cat.emoji} ${cat.label}`;
+        phaseLbl.style.color = "#10b981";
+      } else {
+        phaseLbl.textContent = `대기 중 · ${cat.emoji} ${cat.label}`;
+        phaseLbl.style.color = "#4f46e5";
+      }
+    }
+  }
+
+  function updateLiveBanner() {
+    if (!state.stats) return;
+    const t = state.timer;
+    const ts = state.stats.today_stats;
+    const banner = $("liveBanner");
+    const emojiEl = $("liveEmoji");
+    const badgeEl = $("liveBadge");
+    const catLbl = $("liveCategoryLabel");
+    const noteEl = $("liveNote");
+    const clockEl = $("liveClock");
+    const progWrap = $("liveProgressWrap");
+    const progBar = $("liveProgressBar");
+
+    if (!t.active) {
+      progWrap.classList.add("hidden");
+      if (ts.clock_in && !ts.clock_out) {
+        banner.style.borderLeftColor = "#10b981";
+        emojiEl.textContent = "☕";
+        emojiEl.style.background = "#10b98118";
+        badgeEl.className = "live-badge running";
+        badgeEl.textContent = "자동 휴식 중";
+        catLbl.textContent = "☕ 휴식 (출근 후 미기록 자동 반영)";
+        noteEl.textContent = `오늘 휴식 합계 ${S.formatDuration(ts.categories.break || 0)}`;
+        const idleElapsed = ts.idle_since_ts ? Math.max(0, Date.now() / 1000 - ts.idle_since_ts) : 0;
+        clockEl.textContent = S.formatClock(idleElapsed, true);
+      } else if (ts.clock_out) {
+        banner.style.borderLeftColor = "#cbd5e1";
+        emojiEl.textContent = "🏠";
+        emojiEl.style.background = "#f1f5f9";
+        badgeEl.className = "live-badge";
+        badgeEl.textContent = "퇴근 완료";
+        catLbl.textContent = `퇴근 시각 ${ts.clock_out}`;
+        noteEl.textContent = "오늘 근무를 마쳤습니다";
+        clockEl.textContent = "00:00";
+      } else {
+        banner.style.borderLeftColor = "#cbd5e1";
+        emojiEl.textContent = "⏸️";
+        emojiEl.style.background = "#f1f5f9";
+        badgeEl.className = "live-badge";
+        badgeEl.textContent = "대기 중";
+        catLbl.textContent = "트래커에서 출근 또는 활동을 시작하세요";
+        noteEl.textContent = "진행 중인 타이머 없음";
+        clockEl.textContent = "00:00";
+      }
+      return;
+    }
+
+    const cat = cfg.CATEGORY_MAP[t.category] || cfg.CATEGORIES[0];
+    const isBreak = t.mode === "pomodoro" && t.phase === "break";
+    const accent = isBreak ? "#10b981" : cat.color;
+    banner.style.borderLeftColor = accent;
+    emojiEl.textContent = isBreak ? "☕" : cat.emoji;
+    emojiEl.style.background = `${accent}18`;
+
+    if (t.paused) {
+      badgeEl.className = "live-badge paused";
+      badgeEl.textContent = "일시정지";
+    } else {
+      badgeEl.className = "live-badge running";
+      badgeEl.textContent = t.mode === "pomodoro" ? (isBreak ? "🍅 휴식 중" : "🍅 뽀모도로 진행 중") : "⏱️ 스톱워치 진행 중";
+    }
+
+    catLbl.textContent = isBreak ? "휴식 페이즈" : `${cat.emoji} ${cat.label}`;
+    noteEl.textContent = t.note || (isBreak ? "잠깐 눈과 어깨를 풀어주세요" : `${cat.label} 기록 중`);
+
+    const elapsed = currentElapsedSec();
+    if (t.mode === "pomodoro" && t.targetSec > 0) {
+      const remain = Math.max(0, t.targetSec - elapsed);
+      clockEl.textContent = S.formatClock(remain, remain >= 3600);
+      const pct = Math.min(100, Math.max(0, (elapsed / t.targetSec) * 100));
+      progWrap.classList.remove("hidden");
+      progBar.style.width = `${pct.toFixed(1)}%`;
+      progBar.style.background = accent;
+    } else {
+      clockEl.textContent = S.formatClock(elapsed, true);
+      progWrap.classList.add("hidden");
+    }
+  }
+
+  function renderAll() {
+    if (!state.weekData) return;
+    const nowDt = new Date();
+    const todayStr = S.formatLocalDate(nowDt);
+    const live = liveStatePayload();
+    const stats = S.computeStats(state.weekData, todayStr, nowDt, live);
+    state.stats = stats;
+    state.lastSummaryRefreshMs = nowDt.getTime();
+
+    const ts = stats.today_stats;
+    const w = stats.weekly;
+    const wmb = stats.work_mode_breakdown;
+
+    // Tracker side
+    $("btnEditClockIn").textContent = ts.clock_in || "--:--";
+    $("btnEditClockOut").textContent = ts.clock_out || "--:--";
+    $("deskReadout").textContent = ts.desk_sec > 0 ? `재실 ${S.formatDuration(ts.desk_sec)}` : "재실 0m";
+
+    const chkRemote = $("chkRemoteWork");
+    chkRemote.checked = Boolean(ts.remote);
+    const badge = $("workModeBadge");
+    badge.className = ts.remote ? "mode-badge remote" : "mode-badge";
+    badge.textContent = ts.remote ? "🏡 재택근무 중" : "🏢 출근 근무";
+
+    const tc = ts.categories;
+    $("todaySummaryStrip").textContent =
+      `오늘: 🎯 ${S.formatDuration(tc.focus || 0)} · 🍽️ ${S.formatDuration(tc.meal || 0)} · ` +
+      `📱 ${S.formatDuration(tc.distraction || 0)} · ☕ ${S.formatDuration(tc.break || 0)} · 🍅 ${ts.pomodoros}회`;
+
+    // Memos (tracker panel)
+    const memos = [...(state.weekData.memos || [])].reverse();
+    $("memoCount").textContent = `${stats.memos.open} 미완료 / ${stats.memos.total} 전체`;
+    if (memos.length === 0) {
+      $("memoList").innerHTML = `<li class="empty">수집된 딴생각 메모가 없습니다.</li>`;
+    } else {
+      $("memoList").innerHTML = memos
+        .map((m) => {
+          const c = cfg.CATEGORY_MAP[m.category];
+          const catBadge = c
+            ? `<span class="badge" style="background:${S.escHtml(c.color)}20;color:${S.escHtml(c.color)}">${S.escHtml(c.emoji)} ${S.escHtml(c.label)}</span>`
+            : "";
+          return `<li class="memo-item ${m.done ? "done" : ""}">
+            <button type="button" class="memo-toggle" data-memo-toggle="${S.escHtml(m.id)}">
+              <span class="memo-box">${m.done ? "✓" : ""}</span>
+              <span class="memo-time">${S.escHtml((m.date || "").slice(5))} ${S.escHtml(m.time || "")}</span>
+              ${catBadge}
+              <span class="memo-text">${S.escHtml(m.text)}</span>
+            </button>
+            <button type="button" class="icon-del" data-memo-del="${S.escHtml(m.id)}" title="삭제">✕</button>
+          </li>`;
+        })
+        .join("");
+    }
+
+    // Dashboard KPIs
+    $("kpiAttendanceLabel").textContent = ts.remote ? "🏡 오늘 재택근무" : "🏢 오늘 출퇴근";
+    $("kpiAttendance").textContent = `${ts.clock_in || "--:--"} / ${ts.clock_out || "--:--"}`;
+    $("kpiDesk").textContent =
+      ts.desk_sec > 0
+        ? ts.clock_out
+          ? `재실 ${S.formatDuration(ts.desk_sec)}`
+          : `재실 ${S.formatDuration(ts.desk_sec)} (근무 중)`
+        : ts.clock_in
+          ? "근무 중"
+          : "출퇴근 미기록";
+
+    $("kpiTodayFocus").textContent = S.formatDuration(tc.focus || 0);
+    $("kpiWeekFocus").textContent = `주간 합계 ${S.formatDuration(w.categories.focus || 0)} (${w.focus_ratio}%)`;
+
+    $("kpiTodayPomo").textContent = `${ts.pomodoros}회`;
+    $("kpiWeekPomo").textContent = `주간 합계 ${w.pomodoros}회`;
+
+    $("kpiTodayMeal").textContent = S.formatDuration(tc.meal || 0);
+    $("kpiWeekMeal").textContent = `주간 합계 ${S.formatDuration(w.categories.meal || 0)}`;
+
+    $("kpiTodayDistract").textContent = S.formatDuration(tc.distraction || 0);
+    $("kpiWeekDistract").textContent = `주간 합계 ${S.formatDuration(w.categories.distraction || 0)}`;
+
+    $("kpiTodayBreak").textContent = S.formatDuration(tc.break || 0);
+    $("kpiWeekBreak").textContent = `주간 합계 ${S.formatDuration(w.categories.break || 0)}`;
+
+    // Donut
+    let donutTotals = tc;
+    let donutLabel = "오늘 총합";
+    if (state.donutScope === "office") {
+      donutTotals = wmb.office.categories;
+      donutLabel = "🏢 출근";
+    } else if (state.donutScope === "remote") {
+      donutTotals = wmb.remote.categories;
+      donutLabel = "🏡 재택";
+    } else if (state.donutScope === "all") {
+      donutTotals = w.categories;
+      donutLabel = "주간 합산";
+    }
+    const donutTotalSec = Object.values(donutTotals).reduce((a, b) => a + b, 0);
+    $("donutBox").innerHTML = S.renderSvgDonut(donutTotals, cfg.CATEGORIES, donutLabel);
+    $("legendBox").innerHTML = cfg.CATEGORIES.map((cat) => {
+      const val = donutTotals[cat.id] || 0;
+      const pct = donutTotalSec > 0 ? ((val / donutTotalSec) * 100).toFixed(1) : "0.0";
+      return `<div class="legend-row">
+        <span class="dot" style="background:${S.escHtml(cat.color)}"></span>
+        <span class="legend-name">${S.escHtml(cat.emoji)} ${S.escHtml(cat.label)}</span>
+        <span class="legend-val">${S.formatDuration(val)} (${pct}%)</span>
+      </div>`;
+    }).join("");
+
+    // Bars & work mode filter
+    const modeBucket = wmb[state.workModeFilter] || w;
+    const modeTitleMap = { all: "주간 합산", office: "🏢 출근 합계", remote: "🏡 재택 합계" };
+    $("weekTotalText").textContent = `${modeTitleMap[state.workModeFilter]} ${S.formatDuration(modeBucket.total_sec)}`;
+
+    const barsDaily = stats.daily.map((d) => {
+      if (state.workModeFilter === "all") return d;
+      const matches = state.workModeFilter === "remote" ? d.remote : !d.remote;
+      return matches ? d : { ...d, categories: {}, total_sec: 0 };
+    });
+    $("barsBox").innerHTML = S.renderSvgDailyBars(barsDaily, cfg.CATEGORIES);
+
+    // Work mode comparison table
+    $("weekMeta").textContent = `${state.weekData.week_id} (${state.weekData.start_date} ~ ${state.weekData.end_date})`;
+    $("modeTbody").innerHTML = [
+      ["all", "📊 전체 합산"],
+      ["office", "🏢 출근"],
+      ["remote", "🏡 재택"],
+    ]
+      .map(([key, label]) => {
+        const b = wmb[key];
+        const bc = b.categories;
+        const cls = state.workModeFilter === key ? ' class="today-row"' : "";
+        return `<tr${cls}>
+          <td><strong>${label}</strong></td>
+          <td>${b.days}일</td>
+          <td>${b.desk_sec ? S.formatDuration(b.desk_sec) : "-"}</td>
+          <td><strong>${S.formatDuration(bc.focus || 0)}</strong> (${b.focus_ratio}%)</td>
+          <td>${S.formatDuration(bc.meal || 0)}</td>
+          <td>${S.formatDuration(bc.distraction || 0)}</td>
+          <td>${S.formatDuration(bc.break || 0)}</td>
+          <td>${b.pomodoros}</td>
+        </tr>`;
+      })
+      .join("");
+
+    // Daily table
+    const visibleDays = stats.daily.filter((d) => {
+      if (state.workModeFilter === "all") return true;
+      return state.workModeFilter === "remote" ? d.remote : !d.remote;
+    });
+    $("dailyTbody").innerHTML =
+      visibleDays
+        .map((d) => {
+          const cls = d.date === todayStr ? ' class="today-row"' : "";
+          const dc = d.categories;
+          const modeBtn = d.remote
+            ? `<button type="button" class="badge badge-btn" data-toggle-remote-date="${S.escHtml(d.date)}" data-next-remote="false" style="background:#ede9fe;color:#6d28d9">🏡 재택</button>`
+            : `<button type="button" class="badge badge-btn" data-toggle-remote-date="${S.escHtml(d.date)}" data-next-remote="true" style="background:#e0f2fe;color:#0369a1">🏢 출근</button>`;
+          return `<tr${cls}>
+            <td>${S.escHtml(d.date)} (${S.escHtml(d.weekday)})</td>
+            <td>${modeBtn}</td>
+            <td>${S.escHtml(d.clock_in || "-")}</td>
+            <td>${S.escHtml(d.clock_out || "-")}</td>
+            <td>${d.desk_sec ? S.formatDuration(d.desk_sec) : "-"}</td>
+            <td><strong>${S.formatDuration(dc.focus || 0)}</strong></td>
+            <td>${S.formatDuration(dc.meal || 0)}</td>
+            <td>${S.formatDuration(dc.distraction || 0)}</td>
+            <td>${S.formatDuration(dc.break || 0)}</td>
+            <td>${d.pomodoros}</td>
+          </tr>`;
+        })
+        .join("") || `<tr><td colspan="10" class="empty">해당 근무 형태의 기록이 없습니다.</td></tr>`;
+
+    // Timeline table
+    const entries = [...(state.weekData.entries || [])].sort((a, b) =>
+      (b.start || "").localeCompare(a.start || "")
+    );
+    $("entryCount").textContent = `${entries.length}건`;
+    if (entries.length === 0) {
+      $("entryTbody").innerHTML = `<tr><td colspan="7" class="empty">아직 기록된 활동이 없습니다.</td></tr>`;
+    } else {
+      $("entryTbody").innerHTML = entries
+        .map((e) => {
+          const c = cfg.CATEGORY_MAP[e.category] || cfg.CATEGORY_MAP.other;
+          const st = (e.start || "").slice(11, 16);
+          const en = (e.end || "").slice(11, 16);
+          return `<tr>
+            <td>${S.escHtml(e.date)}</td>
+            <td>${S.escHtml(st)} ~ ${S.escHtml(en)}</td>
+            <td><span class="badge" style="background:${S.escHtml(c.color)}20;color:${S.escHtml(c.color)}">${S.escHtml(c.emoji)} ${S.escHtml(c.label)}</span></td>
+            <td>${S.formatDuration(e.duration_sec)}</td>
+            <td>${S.escHtml(e.note || "-")}</td>
+            <td>${e.pomodoro ? "🍅" : ""}</td>
+            <td><button type="button" class="icon-del" data-entry-del="${S.escHtml(e.id)}" title="삭제">✕</button></td>
+          </tr>`;
+        })
+        .join("");
+    }
+
+    refreshCategoryButtons();
+    updateTimerDisplay();
+    updateLiveBanner();
+  }
+
+  async function commitCurrentEntry(elapsedSec, pomodoro) {
+    const endDt = new Date();
+    const dur = Math.max(cfg.MIN_SESSION_SECONDS, Math.round(elapsedSec));
+    let startDt = state.timer.sessionStartMs
+      ? new Date(state.timer.sessionStartMs)
+      : new Date(endDt.getTime() - dur * 1000);
+    const adjustedStart = new Date(endDt.getTime() - dur * 1000);
+    if (adjustedStart > startDt) startDt = adjustedStart;
+
+    const catToSave =
+      state.timer.mode === "pomodoro" && state.timer.phase === "break"
+        ? "break"
+        : state.timer.category;
+
+    const { weekData } = await withSync("활동 저장", () =>
+      store.addEntry(catToSave, startDt, endDt, state.timer.note, pomodoro)
+    );
+    if (weekData.week_id === state.selectedWeek) {
+      state.weekData = weekData;
+    } else {
+      await refreshWeeksAndLoad(weekData.week_id);
+    }
+    renderAll();
+  }
+
+  async function resetTimerToIdle(statusOverride = null) {
+    const t = state.timer;
+    t.active = false;
+    t.paused = false;
+    t.accumulatedSec = 0;
+    t.startedAtTs = null;
+    t.sessionStartMs = null;
+    if (t.mode === "pomodoro") {
+      t.targetSec =
+        t.phase === "break"
+          ? safeIntInput("breakMinInput", cfg.DEFAULT_POMODORO_BREAK_MIN) * 60
+          : safeIntInput("focusMinInput", cfg.DEFAULT_POMODORO_FOCUS_MIN) * 60;
+    } else {
+      t.targetSec = 0;
+    }
+    state.statusOverride = statusOverride;
+    renderAll();
+    await store.saveLiveState(liveStatePayload(), true).catch(() => {});
+  }
+
+  async function completePomodoroPhase() {
+    playChime();
+    const t = state.timer;
+    const elapsed = Math.max(t.targetSec, currentElapsedSec());
+    if (t.phase === "focus") {
+      const isFocusCat = Boolean((cfg.CATEGORY_MAP[t.category] || {}).is_focus);
+      await commitCurrentEntry(elapsed, isFocusCat);
+      t.phase = "break";
+      await resetTimerToIdle("🍅 뽀모도로 완료! 휴식 시작 준비됨");
+    } else {
+      await commitCurrentEntry(elapsed, false);
+      t.phase = "focus";
+      await resetTimerToIdle("☕ 휴식 완료! 다음 집중 준비됨");
+    }
+  }
+
+  async function startOrPause() {
+    unlockAudio();
+    state.statusOverride = null;
+    const t = state.timer;
+    if (!t.active) {
+      t.active = true;
+      t.paused = false;
+      t.accumulatedSec = 0;
+      t.sessionStartMs = Date.now();
+      t.startedAtTs = Date.now() / 1000;
+      if (t.mode === "pomodoro") {
+        t.targetSec =
+          t.phase === "break"
+            ? safeIntInput("breakMinInput", cfg.DEFAULT_POMODORO_BREAK_MIN) * 60
+            : safeIntInput("focusMinInput", cfg.DEFAULT_POMODORO_FOCUS_MIN) * 60;
+      } else {
+        t.targetSec = 0;
+      }
+    } else if (!t.paused) {
+      t.accumulatedSec = currentElapsedSec();
+      t.startedAtTs = null;
+      t.paused = true;
+    } else {
+      t.startedAtTs = Date.now() / 1000;
+      t.paused = false;
+    }
+    renderAll();
+    store.saveLiveState(liveStatePayload(), true).catch(() => {});
+  }
+
+  async function stopAndSave() {
+    if (!state.timer.active) return;
+    const elapsed = currentElapsedSec();
+    if (elapsed >= cfg.MIN_SESSION_SECONDS) {
+      await commitCurrentEntry(elapsed, false);
+    }
+    await resetTimerToIdle(null);
+  }
+
+  async function cancelTimer() {
+    await resetTimerToIdle(null);
+  }
+
+  async function selectCategory(catId) {
+    if (catId === state.timer.category && !(state.timer.active && state.timer.phase === "break")) {
+      return;
+    }
+    state.statusOverride = null;
+    const t = state.timer;
+    if (t.active) {
+      const elapsed = currentElapsedSec();
+      if (elapsed >= cfg.MIN_SESSION_SECONDS) {
+        await commitCurrentEntry(elapsed, false);
+      }
+      t.category = catId;
+      t.phase = "focus";
+      t.accumulatedSec = 0;
+      t.sessionStartMs = Date.now();
+      t.startedAtTs = t.paused ? null : Date.now() / 1000;
+      t.targetSec =
+        t.mode === "pomodoro"
+          ? safeIntInput("focusMinInput", cfg.DEFAULT_POMODORO_FOCUS_MIN) * 60
+          : 0;
+    } else {
+      t.category = catId;
+      t.phase = "focus";
+      if (t.mode === "pomodoro") {
+        t.targetSec = safeIntInput("focusMinInput", cfg.DEFAULT_POMODORO_FOCUS_MIN) * 60;
+      }
+    }
+    renderAll();
+    if (t.active) {
+      store.saveLiveState(liveStatePayload(), true).catch(() => {});
+    }
+  }
+
+  function openAttModal(field) {
+    state.editingAttField = field;
+    const ts = state.stats ? state.stats.today_stats : {};
+    const curVal = field === "clock_in" ? ts.clock_in : ts.clock_out;
+    $("attModalTitle").textContent = field === "clock_in" ? "출근 시각 수정" : "퇴근 시각 수정";
+    $("attModalInput").value = curVal || S.formatLocalHHMM(new Date());
+    $("attModalError").textContent = "";
+    $("attModal").classList.remove("hidden");
+    setTimeout(() => {
+      $("attModalInput").focus();
+      $("attModalInput").select();
+    }, 30);
+  }
+
+  function closeAttModal() {
+    $("attModal").classList.add("hidden");
+    state.editingAttField = null;
+  }
+
+  function triggerDownload(filename, content, mimeType) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function refreshWeeksAndLoad(weekIdOverride = null, forceRemote = false) {
+    await withSync("불러오는 중", async () => {
+      state.weeks = await store.listWeeks();
+      const target = weekIdOverride || (state.weeks.includes(state.selectedWeek) ? state.selectedWeek : state.weeks[0]);
+      state.selectedWeek = target;
+
+      const sel = $("weekSelect");
+      sel.innerHTML = state.weeks
+        .map((w) => `<option value="${S.escHtml(w)}">${S.escHtml(w)}</option>`)
+        .join("");
+      sel.value = target;
+
+      state.weekData = await store.loadWeek(target, forceRemote);
+      if (forceRemote) {
+        const remoteLive = await store.fetchLiveStateRemote();
+        restoreTimerFromLiveState(remoteLive);
+      }
+    });
+    renderAll();
+  }
+
+  function showAppShell() {
+    $("setupScreen").classList.add("hidden");
+    $("appShell").classList.remove("hidden");
+    const pill = $("repoPill");
+    if (store.isGitHubMode()) {
+      pill.className = "repo-pill";
+      pill.textContent = `🔒 ${store.config.owner}/${store.config.repo}`;
+    } else {
+      pill.className = "repo-pill local";
+      pill.textContent = "🧪 로컬 미리보기";
+    }
+  }
+
+  function showSetupScreen() {
+    $("appShell").classList.add("hidden");
+    $("setupScreen").classList.remove("hidden");
+    $("cfgOwner").value = cfg.DEFAULT_OWNER || "";
+    $("cfgRepo").value = cfg.DEFAULT_REPO || "";
+    $("cfgBranch").value = cfg.DEFAULT_BRANCH || "main";
+    $("cfgDataDir").value = cfg.DEFAULT_DATA_DIR || "data";
+    $("cfgToken").value = "";
+    $("setupError").textContent = "";
+  }
+
+  function bindEvents() {
+    // Setup form
+    $("setupForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const owner = $("cfgOwner").value.trim();
+      const repo = $("cfgRepo").value.trim();
+      const branch = $("cfgBranch").value.trim() || "main";
+      const dataDir = $("cfgDataDir").value.trim() || "data";
+      const token = $("cfgToken").value.trim();
+
+      if (!owner || !repo || !token) {
+        $("setupError").textContent = "GitHub 아이디, 저장소 이름, 토큰을 모두 입력하세요.";
+        return;
+      }
+
+      $("setupError").textContent = "";
+      $("btnConnectGitHub").disabled = true;
+      $("btnConnectGitHub").textContent = "연결 확인 중...";
+      try {
+        const info = await store.testConnection({ owner, repo, branch, dataDir, token });
+        store.saveConfig({
+          mode: "github",
+          owner,
+          repo,
+          branch,
+          dataDir,
+          token,
+          isPrivate: info.isPrivate,
+          syncLiveState: false,
+        });
+        showAppShell();
+        await refreshWeeksAndLoad(S.getWeekId(new Date()), true);
+      } catch (err) {
+        $("setupError").textContent = `연결 실패: ${err.message}`;
+      } finally {
+        $("btnConnectGitHub").disabled = false;
+        $("btnConnectGitHub").textContent = "🔒 GitHub 연결 및 시작";
+      }
+    });
+
+    $("btnLocalMode").addEventListener("click", async () => {
+      store.saveConfig({ mode: "local", syncLiveState: false });
+      showAppShell();
+      await refreshWeeksAndLoad(S.getWeekId(new Date()), false);
+    });
+
+    // Mobile tabs
+    $("mobileTabs").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-mobile-tab]");
+      if (!btn) return;
+      const view = btn.getAttribute("data-mobile-tab");
+      $("workspace").setAttribute("data-mobile-view", view);
+      document.querySelectorAll("[data-mobile-tab]").forEach((el) => el.classList.remove("active"));
+      btn.classList.add("active");
+    });
+
+    // Navbar controls
+    $("weekSelect").addEventListener("change", async (e) => {
+      state.selectedWeek = e.target.value;
+      await withSync("불러오는 중", async () => {
+        state.weekData = await store.loadWeek(state.selectedWeek, store.isGitHubMode());
+      });
+      renderAll();
+    });
+
+    $("btnRefresh").addEventListener("click", () => {
+      refreshWeeksAndLoad(state.selectedWeek, true);
+    });
+
+    // Attendance
+    $("btnClockIn").addEventListener("click", async () => {
+      const updated = await withSync("출근 저장", () => store.recordClockIn());
+      if (updated.week_id === state.selectedWeek) state.weekData = updated;
+      renderAll();
+    });
+
+    $("btnClockOut").addEventListener("click", async () => {
+      const updated = await withSync("퇴근 저장", () => store.recordClockOut());
+      if (updated.week_id === state.selectedWeek) state.weekData = updated;
+      state.statusOverride = store.isGitHubMode()
+        ? `🏠 퇴근 완료 · ${updated.week_id}.md 커밋됨`
+        : "🏠 퇴근 기록 저장됨";
+      renderAll();
+    });
+
+    $("btnEditClockIn").addEventListener("click", () => openAttModal("clock_in"));
+    $("btnEditClockOut").addEventListener("click", () => openAttModal("clock_out"));
+
+    $("attModalSave").addEventListener("click", async () => {
+      const field = state.editingAttField;
+      if (!field) return;
+      try {
+        const updated = await withSync("시각 수정", () =>
+          store.setAttendanceTime(field, $("attModalInput").value)
+        );
+        if (updated.week_id === state.selectedWeek) state.weekData = updated;
+        closeAttModal();
+        renderAll();
+      } catch (err) {
+        $("attModalError").textContent = err.message;
+      }
+    });
+
+    $("attModalClear").addEventListener("click", async () => {
+      const field = state.editingAttField;
+      if (!field) return;
+      const updated = await withSync("초기화", () => store.setAttendanceTime(field, null));
+      if (updated.week_id === state.selectedWeek) state.weekData = updated;
+      closeAttModal();
+      renderAll();
+    });
+
+    $("attModalCancel").addEventListener("click", closeAttModal);
+    $("attModalInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") $("attModalSave").click();
+      else if (e.key === "Escape") closeAttModal();
+    });
+
+    $("chkRemoteWork").addEventListener("change", async (e) => {
+      const isRemote = e.target.checked;
+      const updated = await withSync("근무형태 저장", () => store.setRemoteWork(isRemote));
+      if (updated.week_id === state.selectedWeek) state.weekData = updated;
+      renderAll();
+    });
+
+    // Timer controls
+    $("timerModeTabs").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-timer-mode]");
+      if (!btn || state.timer.active) return;
+      state.timer.mode = btn.getAttribute("data-timer-mode");
+      state.timer.phase = "focus";
+      state.timer.targetSec =
+        state.timer.mode === "pomodoro"
+          ? safeIntInput("focusMinInput", cfg.DEFAULT_POMODORO_FOCUS_MIN) * 60
+          : 0;
+      document.querySelectorAll("[data-timer-mode]").forEach((el) => el.classList.remove("active"));
+      btn.classList.add("active");
+      $("pomoInputs").classList.toggle("hidden", state.timer.mode !== "pomodoro");
+      updateTimerDisplay();
+    });
+
+    ["focusMinInput", "breakMinInput"].forEach((id) => {
+      $(id).addEventListener("change", () => {
+        if (state.timer.active || state.timer.mode !== "pomodoro") return;
+        state.timer.targetSec =
+          state.timer.phase === "break"
+            ? safeIntInput("breakMinInput", cfg.DEFAULT_POMODORO_BREAK_MIN) * 60
+            : safeIntInput("focusMinInput", cfg.DEFAULT_POMODORO_FOCUS_MIN) * 60;
+        updateTimerDisplay();
+      });
+    });
+
+    $("catGrid").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-cat-id]");
+      if (!btn) return;
+      selectCategory(btn.getAttribute("data-cat-id"));
+    });
+
+    $("noteInput").addEventListener("input", (e) => {
+      state.timer.note = e.target.value;
+      if (state.timer.active) {
+        updateLiveBanner();
+        store.saveLiveState(liveStatePayload(), false).catch(() => {});
+      }
+    });
+
+    $("btnStartPause").addEventListener("click", startOrPause);
+    $("btnStopSave").addEventListener("click", stopAndSave);
+    $("btnCancelTimer").addEventListener("click", cancelTimer);
+
+    // Memos
+    $("memoForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = $("memoInput");
+      const text = input.value.trim();
+      if (!text) return;
+      const cat = state.timer.active ? state.timer.category : "";
+      input.value = "";
+      const { weekData } = await withSync("메모 저장", () => store.addMemo(text, cat));
+      if (weekData.week_id === state.selectedWeek) state.weekData = weekData;
+      renderAll();
+    });
+
+    $("memoList").addEventListener("click", async (e) => {
+      const toggleBtn = e.target.closest("[data-memo-toggle]");
+      if (toggleBtn) {
+        const id = toggleBtn.getAttribute("data-memo-toggle");
+        const updated = await withSync("메모 갱신", () => store.toggleMemo(state.selectedWeek, id));
+        state.weekData = updated;
+        renderAll();
+        return;
+      }
+      const delBtn = e.target.closest("[data-memo-del]");
+      if (delBtn) {
+        const id = delBtn.getAttribute("data-memo-del");
+        const updated = await withSync("메모 삭제", () => store.deleteMemo(state.selectedWeek, id));
+        state.weekData = updated;
+        renderAll();
+      }
+    });
+
+    // Dashboard filters & interactive controls
+    $("donutTabs").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-donut-scope]");
+      if (!btn) return;
+      state.donutScope = btn.getAttribute("data-donut-scope");
+      document.querySelectorAll("[data-donut-scope]").forEach((el) => el.classList.remove("active"));
+      btn.classList.add("active");
+      renderAll();
+    });
+
+    $("modeFilterTabs").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-mode-filter]");
+      if (!btn) return;
+      state.workModeFilter = btn.getAttribute("data-mode-filter");
+      document.querySelectorAll("[data-mode-filter]").forEach((el) => el.classList.remove("active"));
+      btn.classList.add("active");
+      renderAll();
+    });
+
+    $("dailyTbody").addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-toggle-remote-date]");
+      if (!btn) return;
+      const dStr = btn.getAttribute("data-toggle-remote-date");
+      const nextRemote = btn.getAttribute("data-next-remote") === "true";
+      const [y, m, d] = dStr.split("-").map((n) => parseInt(n, 10));
+      const updated = await withSync("근무형태 변경", () =>
+        store.setRemoteWork(nextRemote, new Date(y, m - 1, d))
+      );
+      if (updated.week_id === state.selectedWeek) state.weekData = updated;
+      renderAll();
+    });
+
+    $("entryTbody").addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-entry-del]");
+      if (!btn) return;
+      const entryId = btn.getAttribute("data-entry-del");
+      const updated = await withSync("기록 삭제", () => store.deleteEntry(state.selectedWeek, entryId));
+      state.weekData = updated;
+      renderAll();
+    });
+
+    // Settings modal
+    $("btnSettings").addEventListener("click", () => {
+      if (store.isGitHubMode()) {
+        $("settingsSummary").textContent =
+          `저장소: ${store.config.owner}/${store.config.repo} (${store.config.branch}/${store.config.dataDir || "."})`;
+      } else {
+        $("settingsSummary").textContent = "현재 GitHub 연결 없이 이 브라우저의 로컬 저장소를 사용 중입니다.";
+      }
+      $("chkSyncLiveState").checked = Boolean(store.config && store.config.syncLiveState);
+      $("chkSyncLiveState").disabled = !store.isGitHubMode();
+      $("settingsModal").classList.remove("hidden");
+    });
+
+    $("chkSyncLiveState").addEventListener("change", (e) => {
+      if (!store.config) return;
+      store.saveConfig({ ...store.config, syncLiveState: e.target.checked });
+    });
+
+    $("btnDownloadMd").addEventListener("click", () => {
+      if (!state.weekData) return;
+      triggerDownload(
+        `${state.weekData.week_id}.md`,
+        S.renderMarkdown(state.weekData),
+        "text/markdown;charset=utf-8"
+      );
+    });
+
+    $("btnDownloadJson").addEventListener("click", () => {
+      if (!state.weekData) return;
+      triggerDownload(
+        `${state.weekData.week_id}.json`,
+        JSON.stringify(state.weekData, null, 2),
+        "application/json;charset=utf-8"
+      );
+    });
+
+    $("btnLogout").addEventListener("click", () => {
+      $("settingsModal").classList.add("hidden");
+      store.clearConfig();
+      showSetupScreen();
+    });
+
+    $("btnCloseSettings").addEventListener("click", () => {
+      $("settingsModal").classList.add("hidden");
+    });
+
+    // Periodic timer tick (handles iPad sleep wake-up cleanly)
+    let completing = false;
+    setInterval(async () => {
+      if (!state.weekData) return;
+      const nowStr = S.formatLocalDate(new Date());
+      if (nowStr !== state.lastDayStr) {
+        state.lastDayStr = nowStr;
+        refreshWeeksAndLoad(S.getWeekId(new Date()), false);
+        return;
+      }
+
+      if (state.timer.active && !state.timer.paused) {
+        const elapsed = currentElapsedSec();
+        if (state.timer.mode === "pomodoro" && elapsed >= state.timer.targetSec) {
+          if (!completing) {
+            completing = true;
+            try {
+              await completePomodoroPhase();
+            } finally {
+              completing = false;
+            }
+          }
+          return;
+        }
+        updateTimerDisplay();
+        updateLiveBanner();
+      } else {
+        const ts = state.stats ? state.stats.today_stats : null;
+        if (ts && ts.clock_in && !ts.clock_out) {
+          updateLiveBanner();
+          if (Date.now() - state.lastSummaryRefreshMs >= 15000) {
+            renderAll();
+          }
+        }
+      }
+    }, 250);
+  }
+
+  async function init() {
+    buildCategoryButtons();
+    bindEvents();
+
+    const savedLive = store.loadLiveStateLocal();
+    restoreTimerFromLiveState(savedLive);
+
+    if (store.isConfigured()) {
+      showAppShell();
+      await refreshWeeksAndLoad(S.getWeekId(new Date()), store.isGitHubMode());
+    } else {
+      showSetupScreen();
+    }
+  }
+
+  init();
+})(window);
