@@ -197,6 +197,27 @@
     return latestEndMs !== null ? [workStartMs, latestEndMs] : null;
   }
 
+  function resolveEntryRemote(entry, dayAtt, officeWin) {
+    if (typeof entry.remote === "boolean") {
+      return entry.remote;
+    }
+    if (officeWin) {
+      let sMs = parseLocalIsoMs(entry.start);
+      let eMs = parseLocalIsoMs(entry.end);
+      const dur = Math.max(0, Math.round(Number(entry.duration_sec) || 0));
+      if (sMs !== null && eMs === null && dur > 0) eMs = sMs + dur * 1000;
+      else if (eMs !== null && sMs === null && dur > 0) sMs = eMs - dur * 1000;
+      if (sMs !== null && eMs !== null) {
+        const midMs = (sMs + eMs) / 2;
+        if (midMs < officeWin[0] || midMs > officeWin[1]) {
+          return true;
+        }
+        return Boolean(dayAtt && dayAtt.remote);
+      }
+    }
+    return Boolean(dayAtt && dayAtt.remote);
+  }
+
   function computeStats(weekData, todayStrArg, nowDateArg, liveState) {
     const cfg = global.TRACKER_CONFIG;
     const nowDt = nowDateArg || new Date();
@@ -207,8 +228,16 @@
 
     const catIds = cfg.CATEGORIES.map((c) => c.id);
     const emptyCats = () => Object.fromEntries(catIds.map((cid) => [cid, 0]));
-    const weeklyCats = emptyCats();
-    const todayCats = emptyCats();
+    const emptyModeBucket = () => ({
+      has_work: false,
+      desk_sec: 0,
+      untracked_break_sec: 0,
+      categories: emptyCats(),
+      total_sec: 0,
+      focus_sec: 0,
+      focus_ratio: 0,
+      pomodoros: 0,
+    });
 
     const dailyMap = {};
     const dayEntriesMap = Object.fromEntries(weekDates.map((d) => [d, []]));
@@ -224,54 +253,35 @@
         clock_in: cIn,
         clock_out: cOut,
         remote: Boolean(att.remote),
-        desk_sec: computeDeskSeconds(cIn, cOut),
+        work_type: "none",
+        desk_sec: 0,
         untracked_break_sec: 0,
         categories: emptyCats(),
         total_sec: 0,
         pomodoros: 0,
+        modes: {
+          all: emptyModeBucket(),
+          office: emptyModeBucket(),
+          remote: emptyModeBucket(),
+        },
       };
     });
 
-    let weeklyPomodoros = 0;
-    let todayPomodoros = 0;
-    let weeklyTotalSec = 0;
-    let todayTotalSec = 0;
-
     for (const entry of weekData.entries || []) {
-      const cid = Object.prototype.hasOwnProperty.call(weeklyCats, entry.category)
-        ? entry.category
-        : "other";
-      const dur = Math.max(0, Math.round(Number(entry.duration_sec) || 0));
       const dStr = entry.date || "";
-      const isPomo = Boolean(entry.pomodoro);
-
-      weeklyCats[cid] += dur;
-      weeklyTotalSec += dur;
-      if (isPomo) weeklyPomodoros += 1;
-
-      if (dStr === today) {
-        todayCats[cid] += dur;
-        todayTotalSec += dur;
-        if (isPomo) todayPomodoros += 1;
-      }
-
-      if (Object.prototype.hasOwnProperty.call(dailyMap, dStr)) {
+      if (Object.prototype.hasOwnProperty.call(dayEntriesMap, dStr)) {
         dayEntriesMap[dStr].push(entry);
-        dailyMap[dStr].categories[cid] += dur;
-        dailyMap[dStr].total_sec += dur;
-        if (isPomo) dailyMap[dStr].pomodoros += 1;
       }
     }
 
-    let weeklyUntrackedBreak = 0;
-    let todayUntrackedBreak = 0;
-    let todayDeskSec = 0;
+    const entryRemoteMap = {};
     let todayIdleSinceTs = null;
 
     for (const dStr of weekDates) {
       const dayInfo = dailyMap[dStr];
+      const att = attendance[dStr] || {};
       const dayEntries = dayEntriesMap[dStr];
-      const win = dayWorkWindow(
+      const officeWin = dayWorkWindow(
         dStr,
         dayInfo.clock_in,
         dayInfo.clock_out,
@@ -279,76 +289,102 @@
         nowMs,
         dayEntries
       );
-      if (!win) {
-        dayInfo.desk_sec = 0;
-        dayInfo.untracked_break_sec = 0;
-        continue;
-      }
 
-      const [workStartMs, workEndMs] = win;
-      const deskSec = Math.max(0, Math.floor((workEndMs - workStartMs) / 1000));
-      const intervals = [];
-      let latestEntryEndMs = workStartMs;
+      let officeCount = 0;
+      let remoteCount = 0;
+      const officeIntervals = [];
+      let latestOfficeEndMs = officeWin ? officeWin[0] : 0;
 
       for (const entry of dayEntries) {
+        const cid = Object.prototype.hasOwnProperty.call(dayInfo.categories, entry.category)
+          ? entry.category
+          : "other";
+        const dur = Math.max(0, Math.round(Number(entry.duration_sec) || 0));
+        const isPomo = Boolean(entry.pomodoro);
+        const isRemote = resolveEntryRemote(entry, att, officeWin);
+        if (entry.id) entryRemoteMap[entry.id] = isRemote;
+
+        const targetKey = isRemote ? "remote" : "office";
+        if (isRemote) remoteCount += 1;
+        else officeCount += 1;
+
+        for (const key of ["all", targetKey]) {
+          const m = dayInfo.modes[key];
+          m.categories[cid] += dur;
+          m.total_sec += dur;
+          if (isPomo) m.pomodoros += 1;
+        }
+
         let sMs = parseLocalIsoMs(entry.start);
         let eMs = parseLocalIsoMs(entry.end);
-        const dur = Math.max(0, Math.round(Number(entry.duration_sec) || 0));
         if (sMs !== null && eMs === null && dur > 0) eMs = sMs + dur * 1000;
         else if (eMs !== null && sMs === null && dur > 0) sMs = eMs - dur * 1000;
         if (sMs !== null && eMs !== null && eMs > sMs) {
-          intervals.push([sMs, eMs]);
-          if (eMs > latestEntryEndMs) latestEntryEndMs = eMs;
+          officeIntervals.push([sMs, eMs]);
+          if (!isRemote && eMs > latestOfficeEndMs) {
+            latestOfficeEndMs = eMs;
+          }
         }
       }
 
-      if (dStr === today && liveState && liveState.active) {
-        let activeElapsed = Number(liveState.accumulated_sec || 0);
-        if (!liveState.paused && liveState.started_at_ts) {
-          activeElapsed += Math.max(0, nowMs / 1000 - Number(liveState.started_at_ts));
+      if (officeWin) {
+        const [workStartMs, workEndMs] = officeWin;
+        const deskSec = Math.max(0, Math.floor((workEndMs - workStartMs) / 1000));
+
+        if (dStr === today && liveState && liveState.active) {
+          let activeElapsed = Number(liveState.accumulated_sec || 0);
+          if (!liveState.paused && liveState.started_at_ts) {
+            activeElapsed += Math.max(0, nowMs / 1000 - Number(liveState.started_at_ts));
+          }
+          if (activeElapsed > 0) {
+            officeIntervals.push([nowMs - activeElapsed * 1000, nowMs]);
+          }
         }
-        if (activeElapsed > 0) {
-          intervals.push([nowMs - activeElapsed * 1000, nowMs]);
+
+        const covSec = coveredSeconds(officeIntervals, workStartMs, workEndMs);
+        const untrackedBreak = Math.max(0, deskSec - covSec);
+
+        for (const key of ["all", "office"]) {
+          const m = dayInfo.modes[key];
+          m.desk_sec = deskSec;
+          m.untracked_break_sec = untrackedBreak;
+          m.categories.break += untrackedBreak;
+          m.total_sec += untrackedBreak;
         }
-      }
 
-      const covSec = coveredSeconds(intervals, workStartMs, workEndMs);
-      const untrackedBreak = Math.max(0, deskSec - covSec);
-
-      dayInfo.desk_sec = deskSec;
-      dayInfo.untracked_break_sec = untrackedBreak;
-      dayInfo.categories.break += untrackedBreak;
-      dayInfo.total_sec += untrackedBreak;
-
-      weeklyCats.break += untrackedBreak;
-      weeklyTotalSec += untrackedBreak;
-      weeklyUntrackedBreak += untrackedBreak;
-
-      if (dStr === today) {
-        todayDeskSec = deskSec;
-        todayUntrackedBreak = untrackedBreak;
-        todayCats.break += untrackedBreak;
-        todayTotalSec += untrackedBreak;
-        if (!dayInfo.clock_out) {
-          todayIdleSinceTs = Math.max(workStartMs, latestEntryEndMs) / 1000;
+        if (dStr === today && !dayInfo.clock_out && !dayInfo.remote) {
+          todayIdleSinceTs = Math.max(workStartMs, latestOfficeEndMs) / 1000;
         }
       }
+
+      dayInfo.modes.office.has_work = Boolean(dayInfo.clock_in || officeCount > 0);
+      dayInfo.modes.remote.has_work = Boolean(remoteCount > 0);
+      dayInfo.modes.all.has_work =
+        dayInfo.modes.office.has_work || dayInfo.modes.remote.has_work;
+
+      if (dayInfo.modes.office.has_work && dayInfo.modes.remote.has_work) {
+        dayInfo.work_type = "both";
+      } else if (dayInfo.modes.remote.has_work) {
+        dayInfo.work_type = "remote";
+      } else if (dayInfo.modes.office.has_work) {
+        dayInfo.work_type = "office";
+      } else {
+        dayInfo.work_type = "none";
+      }
+
+      for (const m of Object.values(dayInfo.modes)) {
+        m.focus_sec = m.categories.focus || 0;
+        m.focus_ratio = Number((m.total_sec > 0 ? (m.focus_sec / m.total_sec) * 100 : 0).toFixed(1));
+      }
+
+      dayInfo.desk_sec = dayInfo.modes.all.desk_sec;
+      dayInfo.untracked_break_sec = dayInfo.modes.all.untracked_break_sec;
+      dayInfo.categories = { ...dayInfo.modes.all.categories };
+      dayInfo.total_sec = dayInfo.modes.all.total_sec;
+      dayInfo.pomodoros = dayInfo.modes.all.pomodoros;
     }
 
-    const todayAtt = attendance[today] || {};
-    const todayClockIn = todayAtt.clock_in || null;
-    const todayClockOut = todayAtt.clock_out || null;
-    const todayRemote = Boolean(todayAtt.remote);
-    if (todayDeskSec === 0) {
-      todayDeskSec = computeDeskSeconds(todayClockIn, todayClockOut);
-    }
-
-    const todayFocusSec = todayCats.focus || 0;
-    const weeklyFocusSec = weeklyCats.focus || 0;
-    const todayFocusRatio = todayTotalSec > 0 ? (todayFocusSec / todayTotalSec) * 100 : 0;
-    const weeklyFocusRatio = weeklyTotalSec > 0 ? (weeklyFocusSec / weeklyTotalSec) * 100 : 0;
-
-    const emptyBucket = () => ({
+    const emptyWeeklyBucket = () => ({
       days: 0,
       desk_sec: 0,
       categories: emptyCats(),
@@ -360,30 +396,23 @@
     });
 
     const workModeBreakdown = {
-      all: emptyBucket(),
-      office: emptyBucket(),
-      remote: emptyBucket(),
+      all: emptyWeeklyBucket(),
+      office: emptyWeeklyBucket(),
+      remote: emptyWeeklyBucket(),
     };
 
     for (const dStr of weekDates) {
       const dayInfo = dailyMap[dStr];
-      const isRemote = Boolean(dayInfo.remote);
-      const hasActivity = Boolean(dayInfo.clock_in || dayInfo.total_sec > 0);
-      const targetKey = isRemote ? "remote" : "office";
-
-      if (isRemote || hasActivity) {
-        workModeBreakdown[targetKey].days += 1;
-        workModeBreakdown.all.days += 1;
-      }
-
-      for (const key of ["all", targetKey]) {
-        const b = workModeBreakdown[key];
-        b.desk_sec += dayInfo.desk_sec;
-        b.total_sec += dayInfo.total_sec;
-        b.pomodoros += dayInfo.pomodoros;
-        b.untracked_break_sec += dayInfo.untracked_break_sec;
+      for (const key of ["all", "office", "remote"]) {
+        const src = dayInfo.modes[key];
+        const dst = workModeBreakdown[key];
+        if (src.has_work) dst.days += 1;
+        dst.desk_sec += src.desk_sec;
+        dst.total_sec += src.total_sec;
+        dst.pomodoros += src.pomodoros;
+        dst.untracked_break_sec += src.untracked_break_sec;
         for (const cid of catIds) {
-          b.categories[cid] += dayInfo.categories[cid] || 0;
+          dst.categories[cid] += src.categories[cid] || 0;
         }
       }
     }
@@ -393,6 +422,31 @@
       b.focus_ratio = Number((b.total_sec > 0 ? (b.focus_sec / b.total_sec) * 100 : 0).toFixed(1));
     }
 
+    const todayDay = dailyMap[today] || {
+      clock_in: (attendance[today] || {}).clock_in || null,
+      clock_out: (attendance[today] || {}).clock_out || null,
+      remote: Boolean((attendance[today] || {}).remote),
+      work_type: "none",
+      desk_sec: 0,
+      untracked_break_sec: 0,
+      categories: emptyCats(),
+      total_sec: 0,
+      pomodoros: 0,
+      modes: {
+        all: emptyModeBucket(),
+        office: emptyModeBucket(),
+        remote: emptyModeBucket(),
+      },
+    };
+
+    const todayAtt = attendance[today] || {};
+    const todayClockIn = todayAtt.clock_in || null;
+    const todayClockOut = todayAtt.clock_out || null;
+    const todayRemote = Boolean(todayAtt.remote);
+    const todayDeskSec =
+      todayDay.desk_sec > 0 ? todayDay.desk_sec : computeDeskSeconds(todayClockIn, todayClockOut);
+
+    const wAll = workModeBreakdown.all;
     const memos = weekData.memos || [];
     const memoDone = memos.filter((m) => m.done).length;
 
@@ -400,27 +454,30 @@
       week_id: weekId,
       today,
       weekly: {
-        categories: weeklyCats,
-        total_sec: weeklyTotalSec,
-        focus_sec: weeklyFocusSec,
-        focus_ratio: Number(weeklyFocusRatio.toFixed(1)),
-        pomodoros: weeklyPomodoros,
-        untracked_break_sec: weeklyUntrackedBreak,
+        categories: wAll.categories,
+        total_sec: wAll.total_sec,
+        focus_sec: wAll.focus_sec,
+        focus_ratio: wAll.focus_ratio,
+        pomodoros: wAll.pomodoros,
+        untracked_break_sec: wAll.untracked_break_sec,
       },
       today_stats: {
         clock_in: todayClockIn,
         clock_out: todayClockOut,
         remote: todayRemote,
+        work_type: todayDay.work_type,
         desk_sec: todayDeskSec,
-        categories: todayCats,
-        total_sec: todayTotalSec,
-        focus_sec: todayFocusSec,
-        focus_ratio: Number(todayFocusRatio.toFixed(1)),
-        pomodoros: todayPomodoros,
-        untracked_break_sec: todayUntrackedBreak,
+        categories: todayDay.categories,
+        total_sec: todayDay.total_sec,
+        focus_sec: todayDay.modes.all.focus_sec,
+        focus_ratio: todayDay.modes.all.focus_ratio,
+        pomodoros: todayDay.pomodoros,
+        untracked_break_sec: todayDay.untracked_break_sec,
         idle_since_ts: todayIdleSinceTs,
+        modes: todayDay.modes,
       },
       work_mode_breakdown: workModeBreakdown,
+      entry_remote_map: entryRemoteMap,
       daily: weekDates.map((d) => dailyMap[d]),
       memos: {
         total: memos.length,
@@ -501,16 +558,22 @@
       "",
       "## 📅 일별 출퇴근 및 활동 요약",
       "",
-      "> 출근 이후 기록되지 않은 시간은 자동으로 ☕ 휴식에 합산됩니다.",
+      "> 자동 ☕ 휴식은 출근 근무(출근~퇴근) 구간에만 합산되며, 재택근무는 명시적으로 기록한 휴식만 집계됩니다.",
       "",
       "| 날짜 | 요일 | 형태 | 출근 | 퇴근 | 재실 | 🎯 집중 | 🍽️ 식사 | 🗣️ 토론 | ☕ 휴식 | 🍅 |",
       "| --- | :---: | :---: | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: |"
     );
 
+    const workTypeLabel = {
+      both: "🏢+🏡 병행",
+      office: "🏢 출근",
+      remote: "🏡 재택",
+      none: "-",
+    };
+
     for (const day of stats.daily) {
       const dc = day.categories;
-      const hasAny = Boolean(day.remote || day.clock_in || day.total_sec > 0);
-      const modeStr = hasAny ? (day.remote ? "🏡 재택" : "🏢 출근") : "-";
+      const modeStr = workTypeLabel[day.work_type] || "-";
       lines.push(
         `| ${day.date} | ${day.weekday} | ${modeStr} | ${day.clock_in || "-"} | ` +
           `${day.clock_out || "-"} | ${day.desk_sec ? formatDuration(day.desk_sec) : "-"} | ` +
@@ -537,24 +600,26 @@
       "",
       "## 📋 상세 타임라인",
       "",
-      "| 날짜 | 시간 | 카테고리 | 소요 | 메모 | 🍅 |",
-      "| --- | --- | --- | ---: | --- | :---: |"
+      "| 날짜 | 시간 | 근무 | 카테고리 | 소요 | 메모 | 🍅 |",
+      "| --- | --- | :---: | --- | ---: | --- | :---: |"
     );
 
     const entries = [...(weekData.entries || [])].sort((a, b) =>
       (b.start || "").localeCompare(a.start || "")
     );
     if (entries.length === 0) {
-      lines.push("| - | - | - | - | 기록된 활동이 없습니다 | - |");
+      lines.push("| - | - | - | - | - | 기록된 활동이 없습니다 | - |");
     } else {
       for (const entry of entries) {
         const cat = cfg.CATEGORY_MAP[entry.category] || cfg.CATEGORY_MAP.other;
         const st = (entry.start || "").slice(11, 16);
         const en = (entry.end || "").slice(11, 16);
+        const isRem = Boolean(stats.entry_remote_map[entry.id]);
+        const modeTag = isRem ? "🏡 재택" : "🏢 출근";
         const noteEsc = (entry.note || "-").replace(/\|/g, "\\|");
         const pomo = entry.pomodoro ? "🍅" : "";
         lines.push(
-          `| ${entry.date || ""} | ${st}~${en} | ${cat.emoji} ${cat.label} | ${formatDuration(entry.duration_sec || 0)} | ${noteEsc} | ${pomo} |`
+          `| ${entry.date || ""} | ${st}~${en} | ${modeTag} | ${cat.emoji} ${cat.label} | ${formatDuration(entry.duration_sec || 0)} | ${noteEsc} | ${pomo} |`
         );
       }
     }
@@ -594,22 +659,22 @@
 
   function renderSvgDailyBars(daily, categories) {
     const maxSec = Math.max(3600, ...daily.map((d) => d.total_sec || 0));
-    const W = 490;
+    const W = 520;
     const H = 190;
     const top = 18;
     const bot = 152;
     const ch = bot - top;
     const bw = 38;
     const gap = 26;
-    const sx = 34;
+    const sx = 58;
 
     let svg = "";
     for (const frac of [0.25, 0.5, 0.75, 1.0]) {
       const y = bot - ch * frac;
-      svg += `<line x1="24" y1="${y.toFixed(1)}" x2="${W - 10}" y2="${y.toFixed(1)}" stroke="var(--svg-grid)" stroke-dasharray="3 3"/>`;
-      svg += `<text x="20" y="${(y + 3).toFixed(1)}" text-anchor="end" class="axis-label">${escHtml(formatDuration(maxSec * frac))}</text>`;
+      svg += `<line x1="48" y1="${y.toFixed(1)}" x2="${W - 10}" y2="${y.toFixed(1)}" stroke="var(--svg-grid)" stroke-dasharray="3 3"/>`;
+      svg += `<text x="44" y="${(y + 3).toFixed(1)}" text-anchor="end" class="axis-label">${escHtml(formatDuration(maxSec * frac))}</text>`;
     }
-    svg += `<line x1="24" y1="${bot}" x2="${W - 10}" y2="${bot}" stroke="var(--border-strong)"/>`;
+    svg += `<line x1="48" y1="${bot}" x2="${W - 10}" y2="${bot}" stroke="var(--border-strong)"/>`;
 
     daily.forEach((day, idx) => {
       const x = sx + idx * (bw + gap);

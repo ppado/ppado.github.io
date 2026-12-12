@@ -42,6 +42,7 @@
       category: cfg.CATEGORIES[0].id,
       mode: "pomodoro",
       phase: "focus",
+      remote: false,
       note: "",
       started_at_ts: null,
       accumulated_sec: 0,
@@ -401,7 +402,7 @@
         (data) => {
           const att = data.attendance[dayStr] || { clock_in: null, clock_out: null, remote: false };
           att.clock_in = hm;
-          att.remote = Boolean(att.remote);
+          att.remote = false;
           data.attendance[dayStr] = att;
         },
         `Clock in ${dayStr} ${hm}`
@@ -464,7 +465,7 @@
       return weekData;
     }
 
-    async addEntry(category, startDt, endDt, note = "", pomodoro = false) {
+    async addEntry(category, startDt, endDt, note = "", pomodoro = false, isRemote = false) {
       const cfg = global.TRACKER_CONFIG;
       const catId = cfg.CATEGORY_MAP[category] ? category : "other";
       const wid = global.TrackerStats.getWeekId(startDt);
@@ -481,6 +482,7 @@
         category: catId,
         note: String(note || "").trim(),
         pomodoro: Boolean(pomodoro),
+        remote: Boolean(isRemote),
       };
       const { weekData } = await this.mutateWeek(
         wid,
@@ -490,6 +492,21 @@
         `Add ${catId} entry (${durationSec}s)`
       );
       return { entry, weekData };
+    }
+
+    async toggleEntryRemote(weekId, entryId, nextRemote) {
+      const { weekData } = await this.mutateWeek(
+        weekId,
+        (data) => {
+          const target = (data.entries || []).find((e) => e.id === entryId);
+          if (target) {
+            target.remote =
+              typeof nextRemote === "boolean" ? nextRemote : !Boolean(target.remote);
+          }
+        },
+        `Set entry remote ${entryId}`
+      );
+      return weekData;
     }
 
     async deleteEntry(weekId, entryId) {

@@ -23,7 +23,7 @@
       } catch (_e) {}
     })();
   </script>
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=20261212-1" />
 </head>
 <body>
   <!-- Setup / Login Screen -->
@@ -303,7 +303,7 @@
         <div class="card">
           <div class="card-head">
             <h2>📅 일별 출퇴근 및 카테고리 요약</h2>
-            <span class="muted">형태 배지 클릭으로 출근/재택 전환</span>
+            <span class="muted">자동 휴식은 출근 근무(출근~퇴근)에만 합산됩니다</span>
           </div>
           <div class="table-scroll">
             <table>
@@ -323,7 +323,7 @@
           <div class="table-scroll">
             <table>
               <thead>
-                <tr><th>날짜</th><th>시간</th><th>카테고리</th><th>소요</th><th>메모</th><th>🍅</th><th></th></tr>
+                <tr><th>날짜</th><th>시간</th><th>근무</th><th>카테고리</th><th>소요</th><th>메모</th><th>🍅</th><th></th></tr>
               </thead>
               <tbody id="entryTbody"></tbody>
             </table>
@@ -370,9 +370,9 @@
     </div>
   </div>
 
-  <script src="config.js"></script>
-  <script src="stats.js"></script>
-  <script src="github_store.js"></script>
-  <script src="app.js"></script>
+  <script src="config.js?v=20261212-1"></script>
+  <script src="stats.js?v=20261212-1"></script>
+  <script src="github_store.js?v=20261212-1"></script>
+  <script src="app.js?v=20261212-1"></script>
 </body>
 </html>
