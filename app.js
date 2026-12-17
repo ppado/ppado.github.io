@@ -651,6 +651,32 @@
     });
     $("barsBox").innerHTML = S.renderSvgDailyBars(barsDaily, cfg.CATEGORIES);
 
+    // 0~24h Daily Timeline
+    const timelineModeLabel = { all: "📊 합산", office: "🏢 출근만", remote: "🏡 재택만" }[state.workModeFilter] || "📊 합산";
+    $("timelineChartMeta").textContent = `${timelineModeLabel} · 막대에 마우스/터치 시 상세 시간 표시`;
+    $("timelineChartBox").innerHTML = S.renderSvgDailyTimeline(
+      stats.daily,
+      state.weekData.entries || [],
+      cfg.CATEGORIES,
+      {
+        entryRemoteMap: stats.entry_remote_map || {},
+        workModeFilter: state.workModeFilter,
+        todayStr,
+        nowDate: nowDt,
+        liveState: live,
+      }
+    );
+    const legendItems = cfg.CATEGORIES.map(
+      (cat) =>
+        `<span class="timeline-legend-item"><span class="timeline-swatch" style="background:${S.escHtml(cat.color)}"></span>${S.escHtml(cat.emoji)} ${S.escHtml(cat.label)}</span>`
+    );
+    if (state.workModeFilter !== "remote") {
+      legendItems.push(
+        `<span class="timeline-legend-item"><span class="timeline-swatch auto-break"></span>☕ 자동 휴식(출근 재실)</span>`
+      );
+    }
+    $("timelineLegend").innerHTML = legendItems.join("");
+
     // Work mode comparison table
     $("weekMeta").textContent = `${state.weekData.week_id} (${state.weekData.start_date} ~ ${state.weekData.end_date})`;
     $("modeTbody").innerHTML = [

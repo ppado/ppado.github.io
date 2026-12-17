@@ -696,6 +696,154 @@
     return `<svg viewBox="0 0 ${W} ${H}" class="bars-svg">${svg}</svg>`;
   }
 
+  function renderSvgDailyTimeline(daily, entries, categories, options) {
+    const opts = options || {};
+    const entryRemoteMap = opts.entryRemoteMap || {};
+    const workModeFilter = opts.workModeFilter || "all";
+    const nowDt = opts.nowDate || new Date();
+    const nowMs = nowDt.getTime();
+    const todayStr = opts.todayStr || formatLocalDate(nowDt);
+    const liveState = opts.liveState || null;
+
+    const W = 720;
+    const left = 68;
+    const right = 18;
+    const plotW = W - left - right;
+    const top = 26;
+    const rowH = 20;
+    const rowStep = 30;
+    const rows = daily || [];
+    const bot = top + rows.length * rowStep + 2;
+    const H = bot + 10;
+    const dayMs = 24 * 3600 * 1000;
+
+    const catById = Object.fromEntries((categories || []).map((c) => [c.id, c]));
+    const fallbackCat = catById.other || (categories && categories[0]) || {
+      id: "other",
+      label: "기타",
+      emoji: "📌",
+      color: "#8b5cf6",
+    };
+    const breakCat = catById.break || { label: "휴식", emoji: "☕", color: "#10b981" };
+
+    const parsedEntries = [];
+    for (const entry of entries || []) {
+      let sMs = parseLocalIsoMs(entry.start);
+      let eMs = parseLocalIsoMs(entry.end);
+      const dur = Math.max(0, Math.round(Number(entry.duration_sec) || 0));
+      if (sMs !== null && eMs === null && dur > 0) eMs = sMs + dur * 1000;
+      else if (eMs !== null && sMs === null && dur > 0) sMs = eMs - dur * 1000;
+      if (sMs === null || eMs === null || eMs <= sMs) continue;
+
+      const isRemote = Boolean(entryRemoteMap[entry.id]);
+      if (workModeFilter === "office" && isRemote) continue;
+      if (workModeFilter === "remote" && !isRemote) continue;
+
+      parsedEntries.push({
+        entry,
+        sMs,
+        eMs,
+        dur: dur > 0 ? dur : Math.round((eMs - sMs) / 1000),
+        isRemote,
+        cat: catById[entry.category] || fallbackCat,
+      });
+    }
+
+    let svg = "";
+    for (let hr = 0; hr <= 24; hr += 1) {
+      const x = left + (hr / 24) * plotW;
+      svg += `<line x1="${x.toFixed(1)}" y1="${top - 4}" x2="${x.toFixed(1)}" y2="${top}" stroke="var(--border-strong)" stroke-width="1"/>`;
+      if (hr % 3 === 0) {
+        const isEdge = hr === 0 || hr === 24;
+        svg += `<line x1="${x.toFixed(1)}" y1="${top - 4}" x2="${x.toFixed(1)}" y2="${bot - 4}" stroke="${isEdge ? "var(--border-strong)" : "var(--svg-grid)"}"${isEdge ? "" : ' stroke-dasharray="3 3"'}/>`;
+        svg += `<text x="${x.toFixed(1)}" y="14" text-anchor="middle" class="axis-label">${hr}h</text>`;
+      }
+    }
+
+    rows.forEach((day, idx) => {
+      const rowY = top + 6 + idx * rowStep;
+      const isToday = Boolean(todayStr && day.date === todayStr);
+      const dayStartMs = parseLocalIsoMs(`${day.date}T00:00:00`);
+      if (dayStartMs === null) return;
+      const dayEndMs = dayStartMs + dayMs;
+      const msToX = (ms) => left + Math.max(0, Math.min(1, (ms - dayStartMs) / dayMs)) * plotW;
+
+      if (isToday) {
+        svg += `<rect x="2" y="${rowY - 4}" width="${W - 4}" height="${rowH + 8}" rx="6" fill="var(--today-row)"/>`;
+      }
+
+      svg += `<text x="26" y="${rowY + 14}" text-anchor="end" class="axis-day${isToday ? " is-today" : ""}">${escHtml(day.weekday)}</text>`;
+      svg += `<text x="${left - 8}" y="${rowY + 14}" text-anchor="end" class="axis-date">${escHtml((day.date || "").slice(5))}</text>`;
+      svg += `<rect x="${left}" y="${rowY}" width="${plotW}" height="${rowH}" rx="5" fill="var(--surface)" stroke="var(--border)" stroke-width="0.9"/>`;
+
+      if (workModeFilter !== "remote" && day.clock_in) {
+        const dayRawEntries = (entries || []).filter((e) => e.date === day.date);
+        const officeWin = dayWorkWindow(day.date, day.clock_in, day.clock_out, todayStr, nowMs, dayRawEntries);
+        if (officeWin) {
+          const cs = Math.max(officeWin[0], dayStartMs);
+          const ce = Math.min(officeWin[1], dayEndMs);
+          if (ce > cs) {
+            const ox1 = msToX(cs);
+            const ox2 = msToX(ce);
+            const ow = Math.max(2, ox2 - ox1);
+            const endText = day.clock_out || (isToday ? formatLocalHHMM(nowDt) : "기록끝");
+            svg += `<rect x="${ox1.toFixed(1)}" y="${(rowY + 1).toFixed(1)}" width="${ow.toFixed(1)}" height="${rowH - 2}" rx="3" fill="${escHtml(breakCat.color)}" fill-opacity="0.32" stroke="${escHtml(breakCat.color)}" stroke-opacity="0.5" stroke-width="0.7"><title>${escHtml(day.date)} (${escHtml(day.weekday)}) 🏢 출근 재실 ${escHtml(day.clock_in)}~${escHtml(endText)} (미기록 구간 ☕ 자동 휴식)</title></rect>`;
+          }
+        }
+      }
+
+      for (const item of parsedEntries) {
+        if (item.sMs >= dayEndMs || item.eMs <= dayStartMs) continue;
+        const cs = Math.max(item.sMs, dayStartMs);
+        const ce = Math.min(item.eMs, dayEndMs);
+        const x2 = msToX(ce);
+        let x1 = msToX(cs);
+        const w = Math.max(2.5, x2 - x1);
+        x1 = Math.min(x1, left + plotW - w);
+        const stLabel = (item.entry.start || "").slice(11, 16) || formatLocalHHMM(new Date(item.sMs));
+        const enLabel = (item.entry.end || "").slice(11, 16) || formatLocalHHMM(new Date(item.eMs));
+        const modeTag = item.isRemote ? "🏡 재택" : "🏢 출근";
+        const notePart = item.entry.note ? ` · ${item.entry.note}` : "";
+        svg += `<rect x="${x1.toFixed(1)}" y="${(rowY + 1).toFixed(1)}" width="${w.toFixed(1)}" height="${rowH - 2}" rx="3" fill="${escHtml(item.cat.color)}"><title>${escHtml(day.date)} (${escHtml(day.weekday)}) ${escHtml(stLabel)}~${escHtml(enLabel)} · ${modeTag} ${escHtml(item.cat.emoji)} ${escHtml(item.cat.label)} (${formatDuration(item.dur)})${escHtml(notePart)}</title></rect>`;
+      }
+
+      if (isToday && liveState && liveState.active) {
+        const liveIsRemote = typeof liveState.remote === "boolean" ? liveState.remote : Boolean(day.remote);
+        const matchesMode =
+          workModeFilter === "all" || (workModeFilter === "remote" ? liveIsRemote : !liveIsRemote);
+        if (matchesMode) {
+          let activeElapsed = Number(liveState.accumulated_sec || 0);
+          if (!liveState.paused && liveState.started_at_ts) {
+            activeElapsed += Math.max(0, nowMs / 1000 - Number(liveState.started_at_ts));
+          }
+          if (activeElapsed > 0) {
+            const cs = Math.max(dayStartMs, nowMs - activeElapsed * 1000);
+            const ce = Math.min(dayEndMs, nowMs);
+            if (ce > cs) {
+              const liveCat = catById[liveState.category] || fallbackCat;
+              const x2 = msToX(ce);
+              let x1 = msToX(cs);
+              const w = Math.max(2.5, x2 - x1);
+              x1 = Math.min(x1, left + plotW - w);
+              const stLabel = formatLocalHHMM(new Date(cs));
+              const enLabel = formatLocalHHMM(new Date(ce));
+              const modeTag = liveIsRemote ? "🏡 재택" : "🏢 출근";
+              const notePart = liveState.note ? ` · ${liveState.note}` : "";
+              svg += `<rect x="${x1.toFixed(1)}" y="${(rowY + 1).toFixed(1)}" width="${w.toFixed(1)}" height="${rowH - 2}" rx="3" fill="${escHtml(liveCat.color)}" fill-opacity="0.85" stroke="var(--text)" stroke-width="0.9" stroke-dasharray="2 2"><title>${escHtml(day.date)} (${escHtml(day.weekday)}) ${escHtml(stLabel)}~${escHtml(enLabel)} · ${modeTag} ${escHtml(liveCat.emoji)} ${escHtml(liveCat.label)} 진행 중 (${formatDuration(activeElapsed)})${escHtml(notePart)}</title></rect>`;
+            }
+          }
+        }
+      }
+
+      if (isToday && nowMs >= dayStartMs && nowMs <= dayEndMs) {
+        const nx = msToX(nowMs);
+        svg += `<line x1="${nx.toFixed(1)}" y1="${rowY - 2}" x2="${nx.toFixed(1)}" y2="${rowY + rowH + 2}" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round"><title>현재 시각 ${escHtml(formatLocalHHMM(nowDt))}</title></line>`;
+      }
+    });
+
+    return `<svg viewBox="0 0 ${W} ${H}" class="timeline-svg" role="img" aria-label="일별 0~24시 시간대 활동 그래프">${svg}</svg>`;
+  }
+
   global.TrackerStats = {
     escHtml,
     formatLocalDate,
@@ -710,5 +858,6 @@
     renderMarkdown,
     renderSvgDonut,
     renderSvgDailyBars,
+    renderSvgDailyTimeline,
   };
 })(window);

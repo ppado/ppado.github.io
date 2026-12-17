@@ -23,7 +23,7 @@
       } catch (_e) {}
     })();
   </script>
-  <link rel="stylesheet" href="styles.css?v=20261212-1" />
+  <link rel="stylesheet" href="styles.css?v=20261217-1" />
 </head>
 <body>
   <!-- Setup / Login Screen -->
@@ -287,6 +287,15 @@
 
         <div class="card">
           <div class="card-head">
+            <h2>🕒 일별 시간대 활동 (0~24h)</h2>
+            <span class="muted" id="timelineChartMeta">📊 합산 · 0~24시 구간별 기록</span>
+          </div>
+          <div id="timelineChartBox" class="timeline-chart-box"></div>
+          <div id="timelineLegend" class="timeline-legend"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
             <h2>🏢 출근 vs 🏡 재택 비교 (합산 및 구분)</h2>
             <span class="muted" id="weekMeta"></span>
           </div>
@@ -370,9 +379,9 @@
     </div>
   </div>
 
-  <script src="config.js?v=20261212-1"></script>
-  <script src="stats.js?v=20261212-1"></script>
-  <script src="github_store.js?v=20261212-1"></script>
-  <script src="app.js?v=20261212-1"></script>
+  <script src="config.js?v=20261217-1"></script>
+  <script src="stats.js?v=20261217-1"></script>
+  <script src="github_store.js?v=20261217-1"></script>
+  <script src="app.js?v=20261217-1"></script>
 </body>
 </html>

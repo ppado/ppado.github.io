@@ -1038,6 +1038,54 @@ html[data-theme="dark"] .live-badge.paused {
 .axis-date { font-size: 9px; fill: var(--muted); }
 .bar-val { font-size: 10px; font-weight: 600; fill: var(--svg-text); }
 
+.timeline-chart-box {
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.timeline-svg {
+  width: 100%;
+  min-width: 560px;
+  height: auto;
+  display: block;
+}
+
+.axis-day.is-today {
+  fill: var(--accent);
+  font-weight: 800;
+}
+
+.timeline-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 0.78rem;
+  color: var(--text-sub);
+}
+
+.timeline-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.timeline-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.timeline-swatch.auto-break {
+  background: rgba(16, 185, 129, 0.32);
+  border: 1px solid rgba(16, 185, 129, 0.7);
+}
+
 .table-scroll {
   overflow-x: auto;
   max-height: 360px;
