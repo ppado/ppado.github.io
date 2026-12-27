@@ -228,6 +228,16 @@ html[data-theme="dark"] .btn.wake-on {
   color: #fcd34d;
 }
 
+.btn.notify-on {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: #10b981;
+  color: #047857;
+}
+
+html[data-theme="dark"] .btn.notify-on {
+  color: #6ee7b7;
+}
+
 .error-msg {
   color: var(--red);
   font-size: 0.84rem;

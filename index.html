@@ -23,7 +23,7 @@
       } catch (_e) {}
     })();
   </script>
-  <link rel="stylesheet" href="styles.css?v=20261217-1" />
+  <link rel="stylesheet" href="styles.css?v=20261227-1" />
 </head>
 <body>
   <!-- Setup / Login Screen -->
@@ -102,6 +102,7 @@
           <select id="weekSelect" aria-label="주차 선택"></select>
           <button type="button" class="btn soft btn-sm" id="btnTheme" title="다크/라이트 모드 전환">🌙 다크</button>
           <button type="button" class="btn soft btn-sm" id="btnWakeLock" title="화면 자동 꺼짐 방지">🌙 화면 켜둠</button>
+          <button type="button" class="btn soft btn-sm" id="btnNotify" title="완료 시 Windows/브라우저 알림 허용">🔔 알림 켜기</button>
           <button type="button" class="btn soft btn-sm" id="btnRefresh" title="GitHub에서 새로고침">🔄 새로고침</button>
           <button type="button" class="btn soft btn-sm" id="btnSettings" title="설정 및 내보내기">⚙️</button>
         </div>
@@ -371,6 +372,7 @@
       </div>
 
       <div style="display:flex;flex-direction:column;gap:8px">
+        <button type="button" class="btn soft full" id="btnTestNotify">🔔 완료 알림 &amp; 소리 테스트</button>
         <button type="button" class="btn soft full" id="btnDownloadMd">📥 이번 주 .md 파일 다운로드</button>
         <button type="button" class="btn soft full" id="btnDownloadJson">📥 이번 주 .json 파일 다운로드</button>
         <button type="button" class="btn danger-soft full" id="btnLogout">🔓 연결 해제 (토큰 삭제)</button>
@@ -379,9 +381,9 @@
     </div>
   </div>
 
-  <script src="config.js?v=20261217-1"></script>
-  <script src="stats.js?v=20261217-1"></script>
-  <script src="github_store.js?v=20261217-1"></script>
-  <script src="app.js?v=20261217-1"></script>
+  <script src="config.js?v=20261227-1"></script>
+  <script src="stats.js?v=20261227-1"></script>
+  <script src="github_store.js?v=20261227-1"></script>
+  <script src="app.js?v=20261227-1"></script>
 </body>
 </html>

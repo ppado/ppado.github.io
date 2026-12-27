@@ -7,6 +7,8 @@
   const store = global.GitHubStore;
   const WAKE_PREF_KEY = "tt_wake_lock_pref_v1";
   const THEME_PREF_KEY = "tt_theme_pref_v1";
+  const NOTIF_PREF_KEY = "tt_notif_pref_v1";
+  const DEFAULT_DOC_TITLE = "⏱️ Time Tracker · GitHub Edition";
   const DIAL_CX = 110;
   const DIAL_CY = 110;
   const DIAL_R = 86;
@@ -37,6 +39,12 @@
     lastSummaryRefreshMs: Date.now(),
     lastDayStr: S.formatLocalDate(new Date()),
     audioCtx: null,
+    chimeAudio: null,
+    chimeUrl: null,
+    notifySupported: Boolean(global.Notification),
+    notifyEnabled: localStorage.getItem(NOTIF_PREF_KEY) !== "0",
+    tickWorker: null,
+    hasUnreadCompletion: false,
     wakeLockSupported: Boolean(
       global.navigator && global.navigator.wakeLock && typeof global.navigator.wakeLock.request === "function"
     ),
@@ -48,39 +56,282 @@
     return document.getElementById(id);
   }
 
+  function buildChimeWavUrl() {
+    if (state.chimeUrl) return state.chimeUrl;
+    const sampleRate = 22050;
+    const notes = [
+      { freq: 523.25, start: 0.0, dur: 0.24 },
+      { freq: 659.25, start: 0.12, dur: 0.26 },
+      { freq: 783.99, start: 0.24, dur: 0.30 },
+      { freq: 1046.5, start: 0.36, dur: 0.56 },
+    ];
+    const totalSec = 0.96;
+    const numSamples = Math.floor(sampleRate * totalSec);
+    const buffer = new ArrayBuffer(44 + numSamples * 2);
+    const view = new DataView(buffer);
+    const writeStr = (offset, s) => {
+      for (let i = 0; i < s.length; i += 1) view.setUint8(offset + i, s.charCodeAt(i));
+    };
+
+    writeStr(0, "RIFF");
+    view.setUint32(4, 36 + numSamples * 2, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, "data");
+    view.setUint32(40, numSamples * 2, true);
+
+    for (let i = 0; i < numSamples; i += 1) {
+      const t = i / sampleRate;
+      let sample = 0;
+      for (const n of notes) {
+        const dt = t - n.start;
+        if (dt >= 0 && dt < n.dur) {
+          const attack = Math.min(1, dt / 0.015);
+          const release = Math.exp(-dt * 4.5);
+          sample += Math.sin(2 * Math.PI * n.freq * dt) * attack * release * 0.32;
+        }
+      }
+      const clamped = Math.max(-1, Math.min(1, sample));
+      view.setInt16(44 + i * 2, Math.round(clamped * 32767), true);
+    }
+
+    const blob = new Blob([buffer], { type: "audio/wav" });
+    state.chimeUrl = URL.createObjectURL(blob);
+    return state.chimeUrl;
+  }
+
+  function ensureChimeAudio() {
+    try {
+      if (!state.chimeAudio) {
+        const url = buildChimeWavUrl();
+        const audio = new Audio(url);
+        audio.preload = "auto";
+        audio.volume = 0.85;
+        state.chimeAudio = audio;
+      }
+      return state.chimeAudio;
+    } catch (_err) {
+      return null;
+    }
+  }
+
   function unlockAudio() {
     try {
       const Ctx = global.AudioContext || global.webkitAudioContext;
-      if (!Ctx) return;
-      if (!state.audioCtx) state.audioCtx = new Ctx();
-      if (state.audioCtx.state === "suspended") {
-        state.audioCtx.resume().catch(() => {});
+      if (Ctx) {
+        if (!state.audioCtx) state.audioCtx = new Ctx();
+        if (state.audioCtx.state === "suspended") {
+          state.audioCtx.resume().catch(() => {});
+        }
       }
+      ensureChimeAudio();
     } catch (_err) {
       // Ignore audio restrictions
     }
   }
 
-  function playChime() {
+  async function playWebAudioChime() {
     try {
+      const Ctx = global.AudioContext || global.webkitAudioContext;
+      if (!Ctx) return false;
+      if (!state.audioCtx) state.audioCtx = new Ctx();
       const ctx = state.audioCtx;
-      if (!ctx) return;
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
+      if (ctx.state !== "running") return false;
       const now = ctx.currentTime;
-      [523.25, 659.25, 783.99].forEach((freq, idx) => {
+      [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = "sine";
         osc.frequency.value = freq;
-        gain.gain.setValueAtTime(0.001, now + idx * 0.11);
-        gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.11 + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.35);
+        const start = now + idx * 0.12;
+        const dur = idx === 3 ? 0.56 : 0.28;
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.exponentialRampToValueAtTime(0.22, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
         osc.connect(gain);
         gain.connect(ctx.destination);
-        osc.start(now + idx * 0.11);
-        osc.stop(now + idx * 0.11 + 0.38);
+        osc.start(start);
+        osc.stop(start + dur + 0.03);
       });
+      return true;
     } catch (_err) {
-      // Non-fatal
+      return false;
+    }
+  }
+
+  async function playHtmlAudioChime() {
+    try {
+      const audio = ensureChimeAudio();
+      if (!audio) return false;
+      audio.currentTime = 0;
+      await audio.play();
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  async function playChime() {
+    if (document.hidden) {
+      if (await playHtmlAudioChime()) return;
+      await playWebAudioChime();
+    } else {
+      if (await playWebAudioChime()) return;
+      await playHtmlAudioChime();
+    }
+  }
+
+  function updateNotifyButton() {
+    const btn = $("btnNotify");
+    if (!btn) return;
+    if (!state.notifySupported) {
+      btn.disabled = true;
+      btn.className = "btn soft btn-sm";
+      btn.textContent = "🔕 미지원";
+      btn.title = "이 브라우저는 시스템 알림(Notification API)을 지원하지 않습니다";
+      return;
+    }
+    const perm = global.Notification.permission;
+    if (perm === "denied") {
+      btn.className = "btn soft btn-sm";
+      btn.textContent = "🔕 알림 차단됨";
+      btn.title = "주소창 왼쪽 자물쇠 아이콘에서 알림을 허용해 주세요";
+    } else if (perm === "granted" && state.notifyEnabled) {
+      btn.className = "btn btn-sm notify-on";
+      btn.textContent = "🔔 알림 ON";
+      btn.title = "완료 시 Windows/브라우저 알림을 표시합니다 (클릭하여 끄기)";
+    } else {
+      btn.className = "btn soft btn-sm";
+      btn.textContent = "🔔 알림 켜기";
+      btn.title = "클릭하여 완료 시 Windows/브라우저 알림 허용";
+    }
+  }
+
+  function sendCompletionNotification(title, body) {
+    try {
+      if (!state.notifySupported || global.Notification.permission !== "granted" || !state.notifyEnabled) {
+        return false;
+      }
+      const notif = new global.Notification(title, {
+        body,
+        icon: "icon-192.png",
+        badge: "icon-192.png",
+        tag: "tt-pomodoro-complete",
+        renotify: true,
+        requireInteraction: true,
+        silent: false,
+      });
+      notif.onclick = () => {
+        try {
+          global.focus();
+        } catch (_e) {
+          // Ignore focus restriction
+        }
+        notif.close();
+      };
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  async function toggleNotifications() {
+    unlockAudio();
+    if (!state.notifySupported) return;
+    const perm = global.Notification.permission;
+    if (perm === "default") {
+      try {
+        const res = await global.Notification.requestPermission();
+        if (res === "granted") {
+          state.notifyEnabled = true;
+          localStorage.setItem(NOTIF_PREF_KEY, "1");
+          updateNotifyButton();
+          playChime();
+          sendCompletionNotification(
+            "🔔 알림 설정 완료",
+            "타이머가 끝나면 소리와 Windows 알림으로 알려드립니다."
+          );
+          return;
+        }
+      } catch (_err) {
+        // Ignore request errors
+      }
+      updateNotifyButton();
+    } else if (perm === "granted") {
+      state.notifyEnabled = !state.notifyEnabled;
+      localStorage.setItem(NOTIF_PREF_KEY, state.notifyEnabled ? "1" : "0");
+      updateNotifyButton();
+    } else {
+      state.statusOverride = "⚠️ 브라우저 주소창 왼쪽 자물쇠에서 알림을 허용해주세요";
+      updateTimerDisplay();
+    }
+  }
+
+  async function testNotifications() {
+    unlockAudio();
+    playChime();
+    if (!state.notifySupported) {
+      state.statusOverride = "🔊 소리 테스트 완료 (이 브라우저는 시스템 알림 미지원)";
+      updateTimerDisplay();
+      return;
+    }
+    if (global.Notification.permission === "default") {
+      try {
+        const res = await global.Notification.requestPermission();
+        if (res === "granted") {
+          state.notifyEnabled = true;
+          localStorage.setItem(NOTIF_PREF_KEY, "1");
+        }
+      } catch (_err) {
+        // Ignore
+      }
+      updateNotifyButton();
+    }
+    const sent = sendCompletionNotification(
+      "🍅 알림 테스트",
+      "창이 뒤에 있어도 소리와 Windows 알림이 이렇게 표시됩니다!"
+    );
+    if (sent) {
+      state.statusOverride = "🔔 알림 & 소리 테스트 발송됨";
+    } else if (global.Notification.permission === "denied") {
+      state.statusOverride = "⚠️ 알림 차단됨 · 주소창 왼쪽 자물쇠에서 허용해주세요";
+    } else if (!state.notifyEnabled) {
+      state.statusOverride = "🔊 소리 테스트 완료 (상단 🔔 알림 켜기를 눌러 활성화)";
+    } else {
+      state.statusOverride = "🔊 소리 테스트 완료";
+    }
+    updateTimerDisplay();
+  }
+
+  function updateDocumentTitle(elapsedSec) {
+    const t = state.timer;
+    const cat = cfg.CATEGORY_MAP[t.category] || cfg.CATEGORIES[0];
+    const isBreak = t.mode === "pomodoro" && t.phase === "break";
+    if (t.active && !t.paused) {
+      if (t.mode === "pomodoro") {
+        const remain = Math.max(0, t.targetSec - elapsedSec);
+        const icon = isBreak ? "☕" : "🍅";
+        const label = isBreak ? "휴식" : cat.label;
+        document.title = `${icon} ${S.formatClock(remain, remain >= 3600)} · ${label} | Time Tracker`;
+      } else {
+        document.title = `⏱️ ${S.formatClock(elapsedSec, true)} · ${cat.label} | Time Tracker`;
+      }
+    } else if (t.active && t.paused) {
+      document.title = "⏸️ 일시정지 · Time Tracker";
+    } else if (state.hasUnreadCompletion) {
+      document.title = "🔔 완료! · Time Tracker";
+    } else {
+      document.title = DEFAULT_DOC_TITLE;
     }
   }
 
@@ -417,6 +668,8 @@
         phaseLbl.style.color = "#4f46e5";
       }
     }
+
+    updateDocumentTitle(elapsed);
   }
 
   function updateLiveBanner() {
@@ -835,11 +1088,28 @@
   }
 
   async function completePomodoroPhase() {
-    playChime();
     const t = state.timer;
+    const wasFocus = t.phase === "focus";
+    const cat = cfg.CATEGORY_MAP[t.category] || cfg.CATEGORIES[0];
+    state.hasUnreadCompletion = Boolean(document.hidden);
+
+    // Fire sound and Windows notification immediately before GitHub network commit
+    playChime();
+    if (wasFocus) {
+      sendCompletionNotification(
+        "🍅 뽀모도로 완료!",
+        `${cat.emoji} ${cat.label} 세션이 완료되었습니다. 잠시 휴식을 시작하세요.`
+      );
+    } else {
+      sendCompletionNotification(
+        "☕ 휴식 완료!",
+        "휴식이 끝났습니다. 다음 집중 세션을 시작할 준비가 되었습니다."
+      );
+    }
+
     const elapsed = Math.max(t.targetSec, currentElapsedSec());
-    if (t.phase === "focus") {
-      const isFocusCat = Boolean((cfg.CATEGORY_MAP[t.category] || {}).is_focus);
+    if (wasFocus) {
+      const isFocusCat = Boolean(cat.is_focus);
       await commitCurrentEntry(elapsed, isFocusCat);
       t.phase = "break";
       await resetTimerToIdle("🍅 뽀모도로 완료! 휴식 시작 준비됨");
@@ -1077,13 +1347,27 @@
       toggleWakeLock();
     });
 
+    $("btnNotify").addEventListener("click", () => {
+      toggleNotifications();
+    });
+
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && state.wakeLockDesired) {
-        requestWakeLock();
+      if (document.visibilityState === "visible") {
+        if (state.hasUnreadCompletion) {
+          state.hasUnreadCompletion = false;
+          updateDocumentTitle(currentElapsedSec());
+        }
+        if (state.wakeLockDesired) {
+          requestWakeLock();
+        }
+        if (typeof state.onVisibilityTick === "function") {
+          state.onVisibilityTick();
+        }
       }
     });
 
     document.addEventListener("pointerdown", () => {
+      unlockAudio();
       if (state.wakeLockDesired && !state.wakeLockSentinel && document.visibilityState === "visible") {
         requestWakeLock();
       }
@@ -1286,6 +1570,10 @@
       store.saveConfig({ ...store.config, syncLiveState: e.target.checked });
     });
 
+    $("btnTestNotify").addEventListener("click", () => {
+      testNotifications();
+    });
+
     $("btnDownloadMd").addEventListener("click", () => {
       if (!state.weekData) return;
       triggerDownload(
@@ -1314,9 +1602,10 @@
       $("settingsModal").classList.add("hidden");
     });
 
-    // Periodic timer tick (handles iPad sleep wake-up cleanly)
+    // Background-resilient timer tick (Web Worker + fallback interval)
     let completing = false;
-    setInterval(async () => {
+    let lastWorkerTickMs = 0;
+    async function handleTimerTick() {
       if (!state.weekData) return;
       const nowStr = S.formatLocalDate(new Date());
       if (nowStr !== state.lastDayStr) {
@@ -1349,7 +1638,28 @@
           }
         }
       }
-    }, 250);
+    }
+    state.onVisibilityTick = handleTimerTick;
+
+    try {
+      const workerCode = "setInterval(function(){ postMessage('tick'); }, 500);";
+      const workerBlob = new Blob([workerCode], { type: "application/javascript" });
+      const workerUrl = URL.createObjectURL(workerBlob);
+      const worker = new Worker(workerUrl);
+      worker.onmessage = () => {
+        lastWorkerTickMs = Date.now();
+        handleTimerTick();
+      };
+      state.tickWorker = worker;
+      URL.revokeObjectURL(workerUrl);
+    } catch (_err) {
+      state.tickWorker = null;
+    }
+
+    setInterval(() => {
+      if (state.tickWorker && Date.now() - lastWorkerTickMs < 900) return;
+      handleTimerTick();
+    }, 1000);
   }
 
   async function init() {
@@ -1358,6 +1668,7 @@
     buildCategoryButtons();
     bindEvents();
     updateWakeLockButton();
+    updateNotifyButton();
 
     const savedLive = store.loadLiveStateLocal();
     restoreTimerFromLiveState(savedLive);
